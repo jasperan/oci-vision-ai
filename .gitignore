@@ -231,3 +231,10 @@ content/
 .claude/settings.local.json
 .claude/launch.json
 .codex
+.omo/
+.ckg/
+.smart_goal_state.json
+
+# Next.js / TypeScript generated files
+*.tsbuildinfo
+interactive/next-env.d.ts
