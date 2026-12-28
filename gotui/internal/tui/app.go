@@ -1,22 +1,23 @@
-// Package tui is the Go front-end's terminal UI, built on charm.land/bubbletea/v2
-// and charm.land/huh/v2.
-//
-// It never analyses an image. Every result on screen was produced by the
-// oci-vision CLI, which this front-end runs and renders, so a Go user and a
-// Python user get identical numbers.
+// Package tui is the terminal UI. It runs the oci-vision CLI and draws the JSON it
+// returns, so its numbers are the CLI's numbers.
 package tui
 
 import (
-	"errors"
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/huh/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jasperan/oci-vision-ai/gotui/internal/gallery"
-	"github.com/jasperan/oci-vision-ai/gotui/internal/report"
+	"github.com/jasperan/oci-vision-ai/gotui/internal/huhstyle"
 	"github.com/jasperan/oci-vision-ai/gotui/internal/run"
 )
 
@@ -32,11 +33,15 @@ const (
 	ScreenConfig
 )
 
-// stage separates the three kinds of frame the UI shows.
-//
-// A result is NOT a screen: it is a stage the user can only scroll, run again, or
-// leave. Keeping a continue form out of the result frame is what avoids a key
-// conflict between the viewport's scrolling keys and a form's own arrow handling.
+var screenTitles = map[Screen]string{
+	ScreenAnalyze:  "Analyse",
+	ScreenCompare:  "Compare",
+	ScreenWorkflow: "Workflow",
+	ScreenConfig:   "Credentials",
+}
+
+// stage is what fills the frame. Results are a stage of their own, so scrolling keys
+// never compete with a form's.
 type stage int
 
 const (
@@ -45,605 +50,380 @@ const (
 	stageResult
 )
 
-// Options configure a TUI run.
+// Options configure the UI.
 type Options struct {
 	ProjectRoot string
 	Entries     []gallery.Entry
 	Exec        Executor
 	Binary      string
 	Timeout     time.Duration
-	Seed        AnalyzeSeed
+	Seed        Seed
 }
 
-// outputMsg carries a finished subprocess back into the update loop.
-//
-// The raw bytes travel, not a rendered string: rendering happens where the
-// current width is known, so a resize reflows an already-loaded result instead of
-// leaving it at the old width.
-type outputMsg struct {
-	// kind is the workflow kind, or "analysis"/"comparison"/"showcase"/"text".
-	kind string
-	// raw is the subprocess stdout.
+// resultMsg carries a finished CLI call back to the update loop. It holds the raw
+// output, so a resize can lay it out again.
+type resultMsg struct {
+	request
+	id  int
 	raw []byte
-	// passthrough marks output that renders itself, so only colour codes are
-	// stripped and the CLI's own layout is preserved.
-	passthrough bool
-	err         error
-	command     string
+	err error
 }
 
-// Model is the root bubbletea model.
+// Model is the root Bubble Tea model.
 type Model struct {
-	width  int
-	height int
-	opts   Options
+	opts          Options
+	width, height int
 
 	stage  stage
 	screen Screen
 	form   *huh.Form
 
-	menu     MenuAnswers
+	menu     string
 	analyze  AnalyzeAnswers
 	compare  CompareAnswers
 	workflow WorkflowAnswers
-	configA  ConfigAnswers
+	config   ConfigAnswers
 
+	// runID and cancel belong to the call in flight. A result with another id was
+	// abandoned.
+	runID  int
+	cancel context.CancelFunc
+	active request
+
+	result   resultMsg
 	viewport viewport.Model
-
-	title   string
-	body    string
-	command string
-	failure error
-	notice  string
-
-	// last is the most recent finished output, kept so a resize can re-render it.
-	last *outputMsg
 }
 
-// New builds the root model and shows the menu.
+// New builds the model. A seeded image opens the analyse form, otherwise the menu.
 func New(opts Options) *Model {
-	if opts.Timeout <= 0 {
-		opts.Timeout = DefaultTimeout
-	}
-	m := Model{
+	demo := !opts.Seed.Live
+	m := &Model{
+		opts:     opts,
 		width:    100,
 		height:   30,
-		opts:     opts,
-		stage:    stageForm,
-		screen:   ScreenMenu,
 		analyze:  AnalyzeDefaults(opts.Seed, opts.Entries),
-		viewport: viewport.New(viewport.WithWidth(96), viewport.WithHeight(20)),
+		compare:  CompareDefaults(demo, opts.Entries),
+		workflow: WorkflowDefaults(demo, opts.Entries),
+		viewport: viewport.New(),
+		cancel:   func() {},
 	}
-	// A flag that named an image means the user wants to analyse it, so the form
-	// that uses the seed opens immediately instead of the menu.
-	if strings.TrimSpace(opts.Seed.Image) != "" || strings.TrimSpace(opts.Seed.ImagePath) != "" {
+	m.workflow.DocumentType = opts.Seed.DocumentType
+	if strings.TrimSpace(opts.Seed.Image) != "" {
 		m.screen = ScreenAnalyze
 	}
-	m.form = m.buildForm()
-	m.resize()
-	return &m
-}
-
-// buildForm builds the form for the active screen.
-//
-// Every screen transition goes through here, so no form can be left at huh's
-// default zero width (which renders as blank lines).
-func (m *Model) buildForm() *huh.Form {
-	switch m.screen {
-	case ScreenAnalyze:
-		return AnalyzeForm(&m.analyze, m.opts.Entries)
-	case ScreenCompare:
-		return CompareForm(&m.compare, m.opts.Entries)
-	case ScreenWorkflow:
-		return WorkflowForm(&m.workflow, m.opts.Entries)
-	case ScreenConfig:
-		return ConfigForm(&m.configA)
-	default:
-		return MenuForm(&m.menu.Choice, m.opts.ProjectRoot)
-	}
-}
-
-// setForm installs a freshly built form, sizes it, and returns its first command.
-func (m *Model) setForm(form *huh.Form) tea.Cmd {
-	m.form = form
-	m.resize()
-	return m.form.Init()
-}
-
-// resize applies the current window size to the form and the viewport.
-//
-// huh.NewForm leaves the form at width 0 until something sets it, and a
-// zero-width field renders as blank lines. Both dimensions are clamped, so a
-// terminal narrower or shorter than the minimum cannot produce a negative size.
-func (m *Model) resize() {
-	if m.form != nil {
-		width := max(m.width-4, minPaneWidth)
-		height := max(m.height-2, 5)
-		m.form = m.form.WithWidth(width).WithHeight(height)
-	}
-	m.viewport.SetWidth(max(m.width-2, minPaneWidth))
-	m.viewport.SetHeight(max(m.height-4, 3))
+	m.open(m.screen)
+	return m
 }
 
 // Init implements tea.Model.
 func (m *Model) Init() tea.Cmd { return m.form.Init() }
 
-// --- commands ----------------------------------------------------------------------
-
-// analyzeCmd runs `oci-vision analyze --output-format json`.
-func (m *Model) analyzeCmd() tea.Cmd {
-	if err := ValidateImageRequired(m.analyze); err != nil {
-		return failureCmd(err)
+// open shows a form, keeping the answers it last had.
+func (m *Model) open(screen Screen) tea.Cmd {
+	m.stage, m.screen = stageForm, screen
+	switch screen {
+	case ScreenAnalyze:
+		m.form = AnalyzeForm(&m.analyze, m.opts.Entries)
+	case ScreenCompare:
+		m.form = CompareForm(&m.compare, m.opts.Entries)
+	case ScreenWorkflow:
+		m.form = WorkflowForm(&m.workflow, m.opts.Entries)
+	case ScreenConfig:
+		m.form = ConfigForm(&m.config)
+	default:
+		m.menu = ""
+		m.form = MenuForm(&m.menu, len(m.opts.Entries) > 0)
 	}
-	if err := run.ValidateFeatureNames(m.analyze.Features); err != nil {
-		return failureCmd(err)
-	}
-	inv := run.Analyze(m.opts.Binary, m.analyze.Image(), m.analyze.Features,
-		strings.TrimSpace(m.analyze.ModelID), m.analyze.Demo)
-	return m.execCmd(inv, "analysis", false)
+	m.resize()
+	return m.form.Init()
 }
 
-// compareCmd runs `oci-vision compare --output-format json`.
-func (m *Model) compareCmd() tea.Cmd {
-	if err := ValidateComparePairs(m.compare); err != nil {
-		return failureCmd(err)
-	}
-	if err := run.ValidateFeatureNames(m.compare.Features); err != nil {
-		return failureCmd(err)
-	}
-	inv := run.Compare(m.opts.Binary, m.compare.LeftImage(), m.compare.RightImage(),
-		m.compare.Features, m.compare.Demo)
-	return m.execCmd(inv, "comparison", false)
+// margin is the space left and right of everything.
+const margin = 2
+
+func (m *Model) contentWidth() int { return max(m.width-2*margin, minWidth) }
+
+// contentHeight leaves room for the header, the footer and a blank line by each.
+func (m *Model) contentHeight() int { return max(m.height-4, 3) }
+
+func (m *Model) resize() {
+	// A huh form has no width until it is given one, and then draws blank lines.
+	m.form = m.form.WithWidth(m.contentWidth()).WithHeight(m.contentHeight())
+	m.viewport.SetWidth(m.contentWidth())
+	m.viewport.SetHeight(m.contentHeight())
 }
 
-// workflowCmd runs `oci-vision workflow KIND IMAGE`.
-func (m *Model) workflowCmd() tea.Cmd {
-	if err := ValidateWorkflow(m.workflow); err != nil {
-		return failureCmd(err)
+// submit runs the CLI call the current form describes.
+func (m *Model) submit() tea.Cmd {
+	var req request
+	var err error
+	binary := m.opts.Binary
+	switch m.screen {
+	case ScreenAnalyze:
+		a := m.analyze
+		image := m.locate(a.Image(), a.Demo)
+		req = request{kind: kindAnalysis, images: []string{a.Image()}, demo: a.Demo}
+		req.inv, err = run.Analyze(binary, image, a.Features, strings.TrimSpace(a.ModelID), a.Demo), a.Validate()
+		req.inv = req.inv.WithDocumentType(a.DocumentType)
+	case ScreenCompare:
+		a := m.compare
+		req = request{kind: kindComparison, images: []string{a.LeftImage(), a.RightImage()}, demo: a.Demo}
+		req.inv = run.Compare(binary, m.locate(a.LeftImage(), a.Demo), m.locate(a.RightImage(), a.Demo), a.Features, a.Demo)
+		err = a.Validate()
+	case ScreenWorkflow:
+		a := m.workflow
+		if err = a.Validate(); err == nil {
+			req = request{kind: a.Kind, images: run.SplitList(a.Image()), demo: a.Demo}
+			req.inv, err = run.Workflow(binary, a.Kind, m.locate(a.Image(), a.Demo), strings.TrimSpace(a.Query), a.Demo)
+			if a.Kind == "receipt" {
+				req.inv = req.inv.WithDocumentType(strings.TrimSpace(a.DocumentType))
+			}
+		}
+	case ScreenConfig:
+		req = request{kind: kindConfig, inv: run.Config(binary, false, strings.TrimSpace(m.config.Profile))}
+	default:
+		return m.choose()
 	}
-	inv, err := run.Workflow(m.opts.Binary, m.workflow.Kind, m.workflow.Image(),
-		m.workflow.Query, m.workflow.Demo)
 	if err != nil {
-		return failureCmd(err)
+		m.show(resultMsg{err: err})
+		return nil
 	}
-	return m.execCmd(inv, m.workflow.Kind, false)
+	return m.start(req)
 }
 
-// showcaseCmd runs `oci-vision showcase --output-format json`.
-func (m *Model) showcaseCmd() tea.Cmd {
-	return m.execCmd(run.Showcase(m.opts.Binary, true), "showcase", false)
+// choose follows the menu.
+func (m *Model) choose() tea.Cmd {
+	switch m.menu {
+	case ActionAnalyze:
+		return m.open(ScreenAnalyze)
+	case ActionCompare:
+		return m.open(ScreenCompare)
+	case ActionWorkflow:
+		return m.open(ScreenWorkflow)
+	case ActionConfig:
+		return m.open(ScreenConfig)
+	case ActionShowcase:
+		return m.start(request{kind: kindShowcase, inv: run.Showcase(m.opts.Binary, true), demo: true})
+	case ActionGallery:
+		return m.start(request{kind: kindGallery, inv: run.Gallery(m.opts.Binary), demo: true})
+	}
+	return tea.Quit
 }
 
-// galleryCmd runs `oci-vision gallery`, which prints a Rich table.
-func (m *Model) galleryCmd() tea.Cmd {
-	return m.execCmd(run.Gallery(m.opts.Binary), "gallery", true)
+// locate turns bundled file names into paths for live mode, which reads real files.
+func (m *Model) locate(images string, demo bool) string {
+	if demo {
+		return images
+	}
+	names := strings.Split(images, ",")
+	for i, name := range names {
+		if _, err := os.Stat(name); err == nil {
+			continue
+		}
+		for _, entry := range m.opts.Entries {
+			if entry.Filename == name {
+				names[i] = filepath.Join(m.opts.ProjectRoot, filepath.Dir(gallery.ManifestRelPath), "images", name)
+			}
+		}
+	}
+	return strings.Join(names, ",")
 }
 
-// configCmd runs `oci-vision config`.
-func (m *Model) configCmd() tea.Cmd {
-	inv := run.Config(m.opts.Binary, m.configA.Demo, strings.TrimSpace(m.configA.Profile))
-	return m.execCmd(inv, "config", true)
-}
+// start runs a request in the background.
+func (m *Model) start(req request) tea.Cmd {
+	ctx, cancel := context.WithTimeout(context.Background(), m.opts.Timeout)
+	m.runID++
+	m.stage, m.active, m.cancel = stageRunning, req, cancel
 
-// failureCmd turns a validation failure into an output message, so a bad
-// combination is reported in the same panel as a failed subprocess.
-func failureCmd(err error) tea.Cmd {
-	return func() tea.Msg { return outputMsg{err: err} }
-}
-
-// execCmd builds the command that runs one invocation.
-//
-// The subprocess is bounded by the configured timeout and a failure is returned
-// in the message rather than raised, so a broken CLI shows as an error panel
-// instead of taking the UI down.
-func (m *Model) execCmd(inv run.Invocation, kind string, passthrough bool) tea.Cmd {
-	exec := m.opts.Exec
-	timeout := m.opts.Timeout
+	id, exec, columns := m.runID, m.opts.Exec, 0
+	if req.passthrough() {
+		columns = m.contentWidth()
+	}
 	return func() tea.Msg {
-		if exec == nil {
-			return outputMsg{kind: kind, err: errNoExecutor, command: inv.CommandLine()}
-		}
-		raw, err := exec.Run(inv, timeout)
-		return outputMsg{
-			kind:        kind,
-			raw:         raw,
-			passthrough: passthrough,
-			err:         err,
-			command:     inv.CommandLine(),
-		}
+		defer cancel()
+		raw, err := exec.Run(ctx, req.inv, columns)
+		return resultMsg{request: req, id: id, raw: raw, err: err}
 	}
 }
 
-// --- update ------------------------------------------------------------------------
+// show puts a finished call on screen.
+func (m *Model) show(msg resultMsg) {
+	m.stage, m.result = stageResult, msg
+	m.layout()
+	m.viewport.GotoTop()
+}
+
+func (m *Model) layout() {
+	p := page{width: m.contentWidth()}
+	body, err := "", m.result.err
+	if err == nil {
+		body, err = p.render(m.result.request, m.result.raw, m.opts.Entries)
+	}
+	if err != nil {
+		body = p.problem(err, m.result.inv)
+	}
+	m.viewport.SetContent(body)
+}
+
+// problem shows a failure, then the command that reproduces it.
+func (p page) problem(err error, inv run.Invocation) string {
+	text := []string{paint(p.ink(huhstyle.Wrong), ansi.Wrap(err.Error(), p.inner(), ""))}
+	if len(inv.Argv) > 0 {
+		text = append(text, "", paint(p.muted(), ansi.Wrap("$ "+inv.CommandLine(), p.inner(), "")))
+	}
+	return p.section("That did not work", "", strings.Join(text, "\n"))
+}
 
 // Update implements tea.Model.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
+		m.width, m.height = msg.Width, msg.Height
 		m.resize()
-		// Re-render whatever is on screen at the new width.
-		if m.last != nil && m.stage == stageResult {
-			m.render(*m.last)
-		} else if m.stage == stageRunning {
-			m.viewport.SetContent(m.body)
+		if m.stage == stageResult {
+			m.layout()
 		}
 		return m, nil
 
-	case outputMsg:
-		m.stage = stageResult
-		m.form = nil
-		m.last = &msg
-		m.render(msg)
+	case resultMsg:
+		if m.stage == stageRunning && msg.id == m.runID {
+			m.show(msg)
+		}
 		return m, nil
 
 	case tea.KeyPressMsg:
-		// Only key PRESSES are handled. bubbletea v2 also delivers key
-		// releases, and acting on both would fire every binding twice per
-		// keystroke.
-		if msg.String() == "ctrl+c" {
+		switch {
+		case msg.String() == "ctrl+c":
+			m.cancel()
 			return m, tea.Quit
+		case m.stage == stageResult:
+			return m, m.resultKey(msg)
+		case msg.String() == "esc" && m.stage == stageRunning:
+			m.cancel()
+			return m, m.open(m.screen)
+		case msg.String() == "esc" && m.screen != ScreenMenu && !m.filtering():
+			// huh forms have no key that leaves them.
+			return m, m.open(ScreenMenu)
 		}
-		if m.stage == stageResult {
-			return m.updateResult(msg)
-		}
-		// esc abandons the open form and returns to the menu.
-		//
-		// It has to be handled here rather than delegated to the form. huh's
-		// default keymap binds Quit to ctrl+c ONLY, and the sole path that sets
-		// StateAborted is key.Matches(msg, keymap.Quit), so a form never aborts on
-		// esc. Delegating it left the form installed with no way back to the menu,
-		// and the only remaining exit was ctrl+c -- which quits the whole program
-		// instead of going back.
-		//
-		// On the menu itself there is nothing to go back to, so esc stays a no-op
-		// and is not advertised there.
-		if msg.String() == "esc" && m.stage == stageForm && m.screen != ScreenMenu {
-			return m, m.cancelForm()
-		}
-		m.notice = ""
 	}
 
-	if m.stage != stageForm || m.form == nil {
+	if m.stage != stageForm {
 		return m, nil
 	}
-
 	updated, cmd := m.form.Update(msg)
-	if form, ok := updated.(*huh.Form); ok {
-		m.form = form
+	m.form = updated.(*huh.Form)
+	if m.form.State == huh.StateCompleted {
+		return m, m.submit()
 	}
-	if m.form.State == huh.StateAborted {
-		// Unreachable from a keystroke: esc is intercepted above, and ctrl+c is
-		// handled before the form ever sees the message. Kept so a future keymap
-		// change cannot make an abort fall through to the submit path.
-		return m, tea.Quit
-	}
-	if m.form.State != huh.StateCompleted {
-		return m, cmd
-	}
-	return m, m.advance()
-}
-
-// updateResult handles keys on the result stage.
-//
-// q and r are read before the viewport sees the message, so neither can be
-// swallowed by the viewport's own bindings.
-func (m *Model) updateResult(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "q", "esc":
-		return m, m.toMenu()
-	case "r":
-		return m, m.runAgain()
-	}
-	var cmd tea.Cmd
-	m.viewport, cmd = m.viewport.Update(msg)
 	return m, cmd
 }
 
-// render turns a raw subprocess result into the title and body on screen.
-func (m *Model) render(msg outputMsg) {
-	m.command = msg.command
-	m.failure = msg.err
-	m.title, m.body = m.describe(msg)
-	m.viewport.SetContent(m.body)
-	m.viewport.GotoTop()
+// filtering reports whether the focused picker is being searched, where esc clears
+// the search instead of leaving the form.
+func (m *Model) filtering() bool {
+	field, ok := m.form.GetFocusedField().(interface{ GetFiltering() bool })
+	return ok && field.GetFiltering()
 }
 
-// contentWidth is the columns a result pane may occupy: the terminal minus the
-// viewport's own two columns of breathing room.
-//
-// The viewport is sized to the same figure, so a pane drawn at this width fits
-// exactly and its frame cannot wrap.
-func (m *Model) contentWidth() int { return max(m.width-2, minPaneWidth) }
-
-// describe builds the title and the FINISHED body for one output message.
-//
-// The body is fully framed here, which is why View only prints it: a report is
-// already a stack of panes, so wrapping it again would make every inner frame
-// wider than its container and wrap it.
-func (m *Model) describe(msg outputMsg) (string, string) {
-	width := m.contentWidth()
-
-	if msg.err != nil {
-		// A failure panel is: the command that failed, then the cause. The command
-		// is the fastest way to reproduce the problem by hand, so it comes first.
-		var body strings.Builder
-		if msg.command != "" {
-			body.WriteString("$ " + msg.command + "\n\n")
-		}
-
-		// The extracted message is a single line, while the CLI's own output carries
-		// the full text (Rich wraps it). Prefer the fuller of the two when they
-		// describe the same failure, but never show both: that doubles the panel for
-		// no gain. If the output says something else entirely, the extracted message
-		// is the only trustworthy summary.
-		raw := strings.TrimSpace(stripANSI(string(msg.raw)))
-		if strings.Contains(raw, msg.err.Error()) && len(raw) > len(msg.err.Error()) {
-			body.WriteString(raw)
-		} else {
-			body.WriteString(msg.err.Error())
-		}
-		return "Problem", Pane("Problem", body.String(), width)
-	}
-
-	if msg.passthrough {
-		// gallery and config render themselves; only the colour codes are
-		// stripped, so the CLI's own layout is preserved.
-		title := friendlyTitle(msg.kind)
-		return title, Pane(title, stripANSI(string(msg.raw)), width)
-	}
-
-	data, err := ExtractJSON(msg.raw)
-	if err != nil {
-		return "Problem", Pane("Problem", err.Error(), width)
-	}
-
-	switch msg.kind {
-	case "analysis":
-		analysis, err := report.Decode[report.Analysis](data)
-		if err != nil {
-			return "Problem", Pane("Problem", err.Error(), width)
-		}
-		title := analysis.ImagePath
-		return title, Heading(title, width) + "\n\n" + AnalysisReport(analysis, width)
-
-	case "comparison":
-		comparison, err := report.Decode[report.Comparison](data)
-		if err != nil {
-			return "Problem", Pane("Problem", err.Error(), width)
-		}
-		title := comparison.LeftImage + " vs " + comparison.RightImage
-		return title, Heading(title, width) + "\n\n" + ComparisonReport(comparison, width)
-
-	case "showcase":
-		showcase, err := report.Decode[report.Showcase](data)
-		if err != nil {
-			return "Problem", Pane("Problem", err.Error(), width)
-		}
-		title := "Showcase snapshot"
-		return title, Heading(title, width) + "\n\n" + ShowcaseReport(showcase, width)
-
+// resultKey handles keys on the result stage.
+func (m *Model) resultKey(msg tea.KeyPressMsg) tea.Cmd {
+	switch msg.String() {
+	case "q", "esc":
+		return m.open(ScreenMenu)
+	case "r":
+		return m.open(m.screen)
+	case "g", "home":
+		m.viewport.GotoTop()
+	case "G", "end":
+		m.viewport.GotoBottom()
 	default:
-		title := friendlyTitle(msg.kind)
-		return title, Heading(title, width) + "\n\n" + WorkflowReport(msg.kind, data, width)
+		var cmd tea.Cmd
+		m.viewport, cmd = m.viewport.Update(msg)
+		return cmd
 	}
+	return nil
 }
-
-// friendlyTitle renders a human title for a result kind.
-func friendlyTitle(kind string) string {
-	switch kind {
-	case "gallery":
-		return "Demo gallery"
-	case "config":
-		return "Configuration"
-	case "showcase":
-		return "Showcase snapshot"
-	case "":
-		return "Result"
-	default:
-		return strings.ToUpper(kind[:1]) + kind[1:]
-	}
-}
-
-// showRunning puts the in-flight state on screen.
-func (m *Model) showRunning(title, message string) {
-	m.stage = stageRunning
-	m.title = title
-	m.body = Pane(title, message, m.contentWidth())
-	m.command = ""
-	m.failure = nil
-	m.viewport.SetContent(m.body)
-	m.viewport.GotoTop()
-}
-
-// cancelForm abandons the open form and returns to the menu.
-//
-// This is the only way back out of a form other than submitting it: huh binds its
-// Quit key to ctrl+c alone, so a form cannot abort itself on esc (see Update).
-func (m *Model) cancelForm() tea.Cmd {
-	cmd := m.toMenu()
-	m.notice = "Cancelled."
-	return cmd
-}
-
-// advance reacts to a finished form.
-func (m *Model) advance() tea.Cmd {
-	state := m.form.State
-	m.form = nil
-	m.failure = nil
-
-	if state == huh.StateAborted {
-		// Unreachable by keystroke, for the same reason as the check in Update.
-		return tea.Quit
-	}
-
-	switch m.screen {
-	case ScreenAnalyze:
-		if err := ValidateImageRequired(m.analyze); err != nil {
-			return failureCmd(err)
-		}
-		m.showRunning("Analyzing "+m.analyze.Image(), "Running oci-vision analyze...")
-		return m.analyzeCmd()
-
-	case ScreenCompare:
-		if err := ValidateComparePairs(m.compare); err != nil {
-			return failureCmd(err)
-		}
-		m.showRunning("Comparing", "Running oci-vision compare...")
-		return m.compareCmd()
-
-	case ScreenWorkflow:
-		if err := ValidateWorkflow(m.workflow); err != nil {
-			return failureCmd(err)
-		}
-		m.showRunning("Workflow: "+m.workflow.Kind, "Running the workflow...")
-		return m.workflowCmd()
-
-	case ScreenConfig:
-		m.showRunning("Configuration", "Checking configuration...")
-		return m.configCmd()
-
-	default:
-		return m.finishMenu()
-	}
-}
-
-// finishMenu routes the top-level menu selection.
-func (m *Model) finishMenu() tea.Cmd {
-	switch m.menu.Choice {
-	case ActionAnalyze:
-		return m.openScreen(ScreenAnalyze)
-
-	case ActionCompare:
-		return m.openScreen(ScreenCompare)
-
-	case ActionWorkflow:
-		return m.openScreen(ScreenWorkflow)
-
-	case ActionShowcase:
-		m.showRunning("Showcase snapshot", "Running oci-vision showcase...")
-		return m.showcaseCmd()
-
-	case ActionGallery:
-		m.showRunning("Demo gallery", "Running oci-vision gallery...")
-		return m.galleryCmd()
-
-	case ActionConfig:
-		return m.openScreen(ScreenConfig)
-
-	default:
-		return tea.Quit
-	}
-}
-
-// openScreen shows a form screen.
-func (m *Model) openScreen(screen Screen) tea.Cmd {
-	m.screen = screen
-	m.stage = stageForm
-	m.menu.Choice = ""
-	m.last = nil
-	m.failure = nil
-	return m.setForm(m.buildForm())
-}
-
-// toMenu returns to the menu from a result.
-func (m *Model) toMenu() tea.Cmd { return m.openScreen(ScreenMenu) }
-
-// runAgain reopens the form that produced the current result.
-//
-// Showcase and gallery are run straight from the menu rather than from a form, so
-// for those the menu is the only sensible destination.
-func (m *Model) runAgain() tea.Cmd {
-	if m.screen == ScreenMenu {
-		return m.openScreen(ScreenMenu)
-	}
-	m.stage = stageForm
-	m.last = nil
-	m.failure = nil
-	return m.setForm(m.buildForm())
-}
-
-// --- view --------------------------------------------------------------------------
 
 // View implements tea.Model.
 func (m *Model) View() tea.View {
-	var body strings.Builder
-
-	body.WriteString(Header(m.demoMode(), m.width))
-	body.WriteString("\n\n")
-
-	if m.stage == stageForm {
-		if m.form != nil {
-			body.WriteString(m.form.View())
-			body.WriteString("\n\n")
-		}
-		body.WriteString(Footer(m.hint(), m.width))
-
-		view := tea.NewView(body.String())
-		view.AltScreen = true
-		return view
+	var body string
+	switch m.stage {
+	case stageRunning:
+		p := page{width: m.contentWidth()}
+		body = p.section("Running", "", paint(p.muted(), ansi.Wrap("$ "+m.active.inv.CommandLine(), p.inner(), "")))
+	case stageResult:
+		body = m.viewport.View()
+	default:
+		body = m.form.View()
 	}
 
-	if m.title != "" {
-		// The viewport is what actually draws the body, so the pager keys have a
-		// visible effect and a report longer than the window stays readable. The
-		// body it holds is already framed, so it is not wrapped again.
-		body.WriteString(m.viewport.View() + "\n\n")
-	}
-	body.WriteString(Footer(m.resultHint(), m.width))
-
-	view := tea.NewView(body.String())
+	frame := lipgloss.NewStyle().Padding(0, margin).
+		Render(m.header() + "\n\n" + lipgloss.NewStyle().Height(m.contentHeight()).Render(body) + "\n\n" + m.footer())
+	view := tea.NewView(frame)
 	view.AltScreen = true
+	view.WindowTitle = "oci-vision"
+	view.BackgroundColor = huhstyle.Background
+	view.ForegroundColor = huhstyle.Text
 	return view
 }
 
-// demoMode reports whether the active flow will run offline.
-//
-// The header states the mode because it decides whether OCI credentials are
-// needed, which is the first thing a user wants to know from a screenshot.
-func (m *Model) demoMode() bool {
+func (m *Model) header() string {
+	mode := "live, calls OCI"
+	if m.demo() {
+		mode = "demo"
+	}
+	return m.spread(page{width: m.contentWidth()}.heading("oci-vision", screenTitles[m.screen]), mode)
+}
+
+// demo reports whether what is on screen runs without OCI.
+func (m *Model) demo() bool {
 	switch m.screen {
+	case ScreenAnalyze:
+		return m.analyze.Demo
 	case ScreenCompare:
 		return m.compare.Demo
 	case ScreenWorkflow:
 		return m.workflow.Demo
 	case ScreenConfig:
-		return m.configA.Demo
-	default:
-		return m.analyze.Demo
+		return false
 	}
+	return m.stage != stageForm || !m.opts.Seed.Live
 }
 
-// hint is the key-hint bar for form screens.
-//
-// esc is advertised only where it does something: it returns to the menu from a
-// form screen, and is a no-op on the menu itself.
-func (m *Model) hint() string {
-	switch m.screen {
-	case ScreenAnalyze, ScreenCompare, ScreenWorkflow, ScreenConfig:
-		return "tab next - shift+tab back - enter submit - esc back - ctrl+c quit"
-	default:
-		return "arrows move - enter selects - ctrl+c quits"
+func (m *Model) footer() string {
+	keys := func(pairs ...string) string {
+		p := page{}
+		out := make([]string, 0, len(pairs)/2)
+		for i := 0; i < len(pairs); i += 2 {
+			out = append(out, pairs[i]+" "+paint(p.muted(), pairs[i+1]))
+		}
+		return strings.Join(out, "   ")
 	}
+	switch {
+	case m.stage == stageRunning:
+		return m.spread(keys("esc", "stop", "ctrl+c", "quit"), "")
+	case m.stage == stageForm && m.screen == ScreenMenu:
+		return m.spread(keys("↑↓", "move", "enter", "select", "ctrl+c", "quit"), "")
+	case m.stage == stageForm:
+		return m.spread(keys("enter", "next", "shift+tab", "previous", "esc", "menu", "ctrl+c", "quit"), "")
+	}
+
+	position := ""
+	if !m.viewport.AtTop() || !m.viewport.AtBottom() {
+		position = fmt.Sprintf("%.0f%%", m.viewport.ScrollPercent()*100)
+	}
+	pairs := []string{"q", "menu", "↑↓", "scroll", "g G", "top, bottom"}
+	if m.screen != ScreenMenu {
+		pairs = append([]string{"r", "change and rerun"}, pairs...)
+	}
+	return m.spread(keys(pairs...), position)
 }
 
-// resultHint is the key-hint bar for the result stage.
-func (m *Model) resultHint() string {
-	const scroll = "up/down scroll - pgup/pgdn page - g/G top or bottom"
-	if m.failure != nil {
-		return "r opens the form again - q back to the menu - " + scroll
+// spread puts text at both ends of a line, dropping the right one if they collide.
+func (m *Model) spread(left, right string) string {
+	gap := m.contentWidth() - ansi.StringWidth(left) - ansi.StringWidth(right)
+	if right == "" || gap < 1 {
+		return ansi.Truncate(left, m.contentWidth(), "…")
 	}
-	return scroll + " - r run again - q back to the menu"
+	return left + strings.Repeat(" ", gap) + paint(page{}.muted(), right)
 }
-
-// errNoExecutor guards a Model built without a runner, which only a mis-wired
-// caller can produce.
-var errNoExecutor = errors.New("no executor configured")
-
-// AccessibleNotice explains the mode switch a screen-reader user gets.
-//
-// The full-screen UI cannot serve a screen reader: an embedded huh form ignores
-// WithAccessible (only Form.Run consults it), so this front-end routes to the
-// plain path instead of pretending otherwise.
-const AccessibleNotice = "ACCESSIBLE is set: using plain output instead of the full-screen UI."

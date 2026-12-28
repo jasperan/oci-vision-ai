@@ -1,18 +1,15 @@
-// Package cli resolves the non-interactive path: flags and environment decide
-// everything, with no terminal involved.
-//
-// This is the path a cron job, a CI step or a piped shell takes, so it must never
-// depend on a prompt being answerable.
+// Package cli turns flags into one action, for the path without a full-screen UI.
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jasperan/oci-vision-ai/gotui/internal/run"
 )
 
-// Actions the front-end can be asked to perform without a terminal.
+// Actions.
 const (
 	ActionAnalyze  = "analyze"
 	ActionCompare  = "compare"
@@ -23,110 +20,94 @@ const (
 	ActionConfig   = "config"
 )
 
-// Options are the flags the front-end accepts.
+// Options are the flags that say what to do.
 type Options struct {
 	Image    string
 	Features string
 	ModelID  string
-	Feature  string
-	Workflow string
-	Query    string
-	Left     string
-	Right    string
-
-	GalleryFlag  bool
-	ConfigFlag   bool
-	ShowcaseFlag bool
-
-	// Demo and Live are the two halves of one choice. Demo is the default
-	// (CLAUDE.md: demo mode is the default entry point and needs no credentials),
-	// so Live exists to opt out rather than Demo existing to opt in.
-	Demo bool
-	Live bool
+	// DocumentType is the kind of document, for calls that read one.
+	DocumentType string
+	Feature      string
+	Workflow     string
+	Query        string
+	Left         string
+	Right        string
+	Showcase     bool
+	Gallery      bool
+	Config       bool
+	Live         bool
 }
 
-// Plan is a fully resolved non-interactive decision.
+// Plan is one resolved action.
 type Plan struct {
-	Action   string
-	Image    string
-	Left     string
-	Right    string
-	Feature  string
-	Workflow string
-	Query    string
-	ModelID  string
-	Features []string
-	Demo     bool
+	Action       string
+	Image        string
+	Left         string
+	Right        string
+	Feature      string
+	Workflow     string
+	Query        string
+	ModelID      string
+	DocumentType string
+	Features     []string
+	Demo         bool
 }
 
-// Resolve turns flags into a Plan, or reports exactly which flag is missing.
-//
-// It never reads stdin.
+// HasAction reports whether the flags name a complete action, so there is nothing
+// left to ask in a form. An image alone is only a starting point.
+func (o Options) HasAction() bool {
+	return o.Showcase || o.Gallery || o.Config || o.Feature+o.Workflow+o.Left+o.Right != ""
+}
+
+// Resolve turns flags into a Plan, or says which flag is missing.
 func Resolve(o Options) (Plan, error) {
-	features := run.ParseFeatureList(o.Features)
-	if err := run.ValidateFeatureNames(features); err != nil {
+	for _, value := range []*string{&o.Image, &o.ModelID, &o.DocumentType, &o.Feature, &o.Workflow, &o.Query, &o.Left, &o.Right} {
+		*value = strings.TrimSpace(*value)
+	}
+	plan := Plan{
+		Image: o.Image, Left: o.Left, Right: o.Right, Feature: o.Feature, Workflow: o.Workflow,
+		Query: o.Query, ModelID: o.ModelID, DocumentType: o.DocumentType, Features: run.SplitList(o.Features), Demo: !o.Live,
+	}
+	if err := run.ValidateFeatureNames(plan.Features); err != nil {
 		return Plan{}, err
 	}
 
-	plan := Plan{
-		Features: features,
-		ModelID:  strings.TrimSpace(o.ModelID),
-		Demo:     !o.Live,
-	}
-
 	switch {
-	case o.GalleryFlag:
+	case o.Gallery:
 		plan.Action = ActionGallery
-
-	case o.ConfigFlag:
+	case o.Config:
 		plan.Action = ActionConfig
-
-	case strings.TrimSpace(o.Left) != "" || strings.TrimSpace(o.Right) != "":
-		if strings.TrimSpace(o.Left) == "" || strings.TrimSpace(o.Right) == "" {
-			return Plan{}, fmt.Errorf("compare needs two images: --left <image> --right <image>")
+	case o.Left != "" || o.Right != "":
+		if o.Left == "" || o.Right == "" {
+			return Plan{}, errors.New("a comparison needs both -compare-left and -compare-right")
 		}
 		plan.Action = ActionCompare
-		plan.Left, plan.Right = strings.TrimSpace(o.Left), strings.TrimSpace(o.Right)
-
-	case strings.TrimSpace(o.Workflow) != "":
-		kind := strings.TrimSpace(o.Workflow)
-		if err := run.ValidateWorkflowKind(kind); err != nil {
+	case o.Workflow != "":
+		if err := run.ValidateWorkflowKind(o.Workflow); err != nil {
 			return Plan{}, err
 		}
-		if kind == "archive-search" && strings.TrimSpace(o.Query) == "" {
-			return Plan{}, fmt.Errorf("workflow archive-search needs --query")
+		if o.Workflow == "archive-search" && o.Query == "" {
+			return Plan{}, errors.New("-workflow archive-search needs -query")
 		}
-		if strings.TrimSpace(o.Image) == "" {
-			return Plan{}, fmt.Errorf("workflow %s needs --image", kind)
+		if o.Image == "" {
+			return Plan{}, fmt.Errorf("-workflow %s needs -image", o.Workflow)
 		}
 		plan.Action = ActionWorkflow
-		plan.Workflow, plan.Query, plan.Image = kind, o.Query, strings.TrimSpace(o.Image)
-
-	case strings.TrimSpace(o.Feature) != "":
-		feature := strings.TrimSpace(o.Feature)
-		if !run.IsFeature(feature) {
-			return Plan{}, fmt.Errorf("unsupported feature %q; valid choices: %s",
-				feature, strings.Join(run.Features, ", "))
+	case o.Feature != "":
+		if err := run.ValidateFeatureNames([]string{o.Feature}); err != nil {
+			return Plan{}, err
 		}
-		if strings.TrimSpace(o.Image) == "" {
-			return Plan{}, fmt.Errorf("feature %s needs --image", feature)
+		if o.Image == "" {
+			return Plan{}, fmt.Errorf("-feature %s needs -image", o.Feature)
 		}
 		plan.Action = ActionFeature
-		plan.Feature, plan.Image = feature, strings.TrimSpace(o.Image)
-
-	case o.ShowcaseFlag:
+	case o.Showcase:
 		plan.Action = ActionShowcase
-
-	case strings.TrimSpace(o.Image) != "":
+	case o.Image != "":
 		plan.Action = ActionAnalyze
-		plan.Image = strings.TrimSpace(o.Image)
-
 	default:
-		return Plan{}, fmt.Errorf(
-			"no terminal on stdin: pass an action flag such as --image <image>, " +
-				"--feature classify --image <image>, --workflow receipt --image <image>, " +
-				"--compare-left <a> --compare-right <b>, --showcase, --gallery or --config")
+		return Plan{}, errors.New("nothing to do: pass -image, -feature, -workflow, " +
+			"-compare-left with -compare-right, -showcase, -gallery or -config")
 	}
-
 	return plan, nil
 }

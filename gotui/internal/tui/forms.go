@@ -2,7 +2,7 @@ package tui
 
 import (
 	"errors"
-	"path"
+	"slices"
 	"strings"
 
 	"charm.land/huh/v2"
@@ -12,7 +12,7 @@ import (
 	"github.com/jasperan/oci-vision-ai/gotui/internal/run"
 )
 
-// Actions shared by the TUI and the plain path.
+// Menu destinations.
 const (
 	ActionAnalyze  = "analyze"
 	ActionCompare  = "compare"
@@ -20,250 +20,148 @@ const (
 	ActionShowcase = "showcase"
 	ActionGallery  = "gallery"
 	ActionConfig   = "config"
-
-	ActionAgain = "again"
-	ActionBack  = "back"
-	ActionQuit  = "quit"
+	ActionQuit     = "quit"
 )
 
-// MenuActions are the top-level destinations, in the order cli/app.py documents
-// its command groups.
-var MenuActions = []huh.Option[string]{
-	huh.NewOption("Analyze an image", ActionAnalyze),
-	huh.NewOption("Compare two images", ActionCompare),
-	huh.NewOption("Run a workflow pack", ActionWorkflow),
-	huh.NewOption("Showcase snapshot", ActionShowcase),
-	huh.NewOption("Demo gallery", ActionGallery),
-	huh.NewOption("Configuration check", ActionConfig),
-	huh.NewOption("Quit", ActionQuit),
-}
-
-// MenuAnswers is the menu selection.
-type MenuAnswers struct{ Choice string }
-
-// menuFields are the menu's questions.
-func menuFields(choice *string, projectRoot string) []huh.Field {
-	description := "Demo mode needs no OCI credentials."
-	if projectRoot == "" {
-		description = "Repo root not found, so the gallery picker is unavailable and a path must be typed. " + description
-	}
-	return []huh.Field{
-		huh.NewSelect[string]().
-			Title("What next?").
-			Description(description).
-			Options(MenuActions...).
-			Value(choice),
-	}
-}
-
 // MenuForm builds the main menu.
-func MenuForm(choice *string, projectRoot string) *huh.Form {
-	return themed(huh.NewForm(
-		huh.NewGroup(menuFields(choice, projectRoot)...).Title("oci-vision"),
-	))
+func MenuForm(choice *string, havePicker bool) *huh.Form {
+	description := "Demo mode replays bundled responses and needs no OCI account."
+	if !havePicker {
+		description += " The bundled images were not found from here, so forms ask for a path or a name."
+	}
+	return themed(huh.NewSelect[string]().
+		Title("What would you like to do?").
+		Description(description).
+		Options(
+			huh.NewOption("Analyse an image", ActionAnalyze),
+			huh.NewOption("Compare two images", ActionCompare),
+			huh.NewOption("Run a workflow", ActionWorkflow),
+			huh.NewOption("Score and summarise the bundled images", ActionShowcase),
+			huh.NewOption("List the bundled images", ActionGallery),
+			huh.NewOption("Check OCI credentials", ActionConfig),
+			huh.NewOption("Quit", ActionQuit),
+		).
+		Value(choice))
 }
 
-// ImageOptions builds the gallery picker's options.
-//
-// A fresh slice is built per load: huh silently ignores an empty Options call, so
-// a single reused slice could not be refreshed.
-//
-// The value is the FILENAME, not the id, because demo mode resolves a bare
-// filename against the bundled assets and the CLI's own gallery table documents
-// filenames.
+// ImageOptions builds the image picker. The value is the file name, which demo mode
+// resolves to the bundled image.
 func ImageOptions(entries []gallery.Entry) []huh.Option[string] {
-	if len(entries) == 0 {
-		return nil
-	}
-	options := make([]huh.Option[string], 0, len(entries))
+	width := 0
 	for _, entry := range entries {
-		options = append(options, huh.NewOption(entry.Label(), entry.Filename))
+		width = max(width, len(entry.Filename))
+	}
+	options := make([]huh.Option[string], len(entries))
+	for i, entry := range entries {
+		label := entry.Filename + strings.Repeat(" ", width-len(entry.Filename)) + "  " + entry.Title
+		options[i] = huh.NewOption(strings.TrimRight(label, " "), entry.Filename)
 	}
 	return options
 }
 
-// FeatureOptions builds the multi-select's options from run.Features.
-func FeatureOptions() []huh.Option[string] {
-	options := make([]huh.Option[string], 0, len(run.Features))
-	for _, feature := range run.Features {
-		options = append(options, huh.NewOption(feature, feature))
-	}
-	return options
+func picker(title string, entries []gallery.Entry, value *string) *huh.Select[string] {
+	return huh.NewSelect[string]().Title(title).Options(ImageOptions(entries)...).Value(value)
 }
 
-// optionalText is an input that never blocks submission.
-//
-// It exists for accessible mode: a huh screen-reader prompt substitutes a field's
-// default only AFTER its validator has run, and never prints that default, so a
-// validator that rejects "" traps a user on a question whose answer they cannot
-// see. Every genuinely optional field is therefore exempt from blank rejection,
-// and the requirement it represents is enforced once, after the form completes, by
-// ValidateImageRequired / ValidateWorkflow / ValidateComparePairs.
-func optionalText(title, description, placeholder string, value *string) huh.Field {
-	return huh.NewInput().
-		Title(title).
-		Description(description).
-		Placeholder(placeholder).
-		Value(value).
-		Validate(func(string) error { return nil })
+func input(title, description string, value *string) huh.Field {
+	return huh.NewInput().Title(title).Description(description).Value(value)
 }
 
-// AnalyzeAnswers are the analyze form's values.
-type AnalyzeAnswers struct {
-	// Asset is the chosen gallery filename.
-	Asset string
-	// ImagePath, when set, overrides Asset. Two fields rather than a hidden
-	// conditional screen keeps the picker usable for the bundled assets while
-	// still allowing any path in live mode, and both descriptions state which
-	// one wins.
-	ImagePath string
-	Features  []string
-	Demo      bool
-	ModelID   string
+// pathField overrides the picker, or replaces it when there is none.
+func pathField(title string, havePicker bool, value *string) huh.Field {
+	if havePicker {
+		return input("Or "+title, "Leave empty to use the image above.", value)
+	}
+	return input(strings.ToUpper(title[:1])+title[1:], "A file, or the name of a bundled image in demo mode.", value)
 }
 
-// Image resolves the image the CLI should be given.
-//
-// A typed path wins over the picker.
-func (a AnalyzeAnswers) Image() string {
-	if trimmed := strings.TrimSpace(a.ImagePath); trimmed != "" {
-		return trimmed
-	}
-	return strings.TrimSpace(a.Asset)
+func featuresField(value *[]string) huh.Field {
+	return huh.NewMultiSelect[string]().
+		Title("Features").
+		Description("Space toggles one. None selected means all of them.").
+		Options(huh.NewOptions(run.Features...)...).
+		Height(len(run.Features) + 2).
+		Value(value)
 }
 
-// AnalyzeSeed pre-fills the form from flags, so a user who already knows their
-// target does not retype it. The form still validates everything.
-type AnalyzeSeed struct {
-	Image     string
-	ImagePath string
-	Features  []string
-	Live      bool
-	ModelID   string
-}
-
-// AnalyzeDefaults seeds the analyze form: demo mode on (CLAUDE.md makes demo the
-// default entry point) and every feature selected (the CLI's own "all" default).
-//
-// A seeded image that is NOT one of the gallery assets is placed in ImagePath
-// rather than Asset. That matters: a huh Select whose Value is not among its
-// Options silently falls back to the first option on submit, so seeding a plain
-// path into Asset made `--image missing.png` analyse dog_closeup.jpg instead.
-func AnalyzeDefaults(seed AnalyzeSeed, entries []gallery.Entry) AnalyzeAnswers {
-	features := seed.Features
-	if len(features) == 0 {
-		features = append(features, run.Features...)
-	}
-
-	answers := AnalyzeAnswers{
-		Features: features,
-		Demo:     !seed.Live,
-		ModelID:  seed.ModelID,
-	}
-	answers.Asset, answers.ImagePath = seedImage(seed.Image, seed.ImagePath, entries)
-	return answers
-}
-
-// seedImage routes a seeded image to the field that can actually hold it.
-func seedImage(image, imagePath string, entries []gallery.Entry) (asset, path string) {
-	path = strings.TrimSpace(imagePath)
-	image = strings.TrimSpace(image)
-	if image == "" {
-		return "", path
-	}
-	if filename, ok := MatchGalleryEntry(entries, image); ok {
-		return filename, path
-	}
-	if path != "" {
-		// An explicit path already wins; the gallery value would be ignored anyway.
-		return "", path
-	}
-	return "", image
-}
-
-// MatchGalleryEntry resolves a user-supplied image against the gallery manifest by
-// filename OR by id, which is how oci_vision.core.demo resolves a demo asset.
-func MatchGalleryEntry(entries []gallery.Entry, image string) (string, bool) {
-	needle := strings.TrimSpace(image)
-	if needle == "" {
-		return "", false
-	}
-	base := path.Base(needle)
-	stem := strings.TrimSuffix(base, path.Ext(base))
-	for _, entry := range entries {
-		if needle == entry.Filename || base == entry.Filename || stem == entry.ID || needle == entry.ID {
-			return entry.Filename, true
-		}
-	}
-	return "", false
-}
-
-// modeField is the demo/live choice, phrased as a question rather than a flag.
-func modeField(demo *bool, description string) huh.Field {
+func modeField(demo *bool) huh.Field {
 	return huh.NewConfirm().
-		Title("Run in demo mode?").
-		Description(description).
-		Affirmative("Demo (offline)").
-		Negative("Live (needs OCI config)").
+		Title("Where should results come from?").
+		Affirmative("Demo, bundled responses").
+		Negative("Live, calls OCI").
 		Value(demo)
 }
 
-// analyzeFields are the analyze questions.
-//
-// They are separated from AnalyzeForm so the accessibility tests can drive a real
-// field rather than re-declaring it, which is what pins the actual wiring.
-func analyzeFields(answers *AnalyzeAnswers, entries []gallery.Entry) []huh.Field {
-	fields := []huh.Field{}
+// chosen prefers a typed path over the picker.
+func chosen(path, asset string) string {
+	if trimmed := strings.TrimSpace(path); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(asset)
+}
 
-	if options := ImageOptions(entries); options != nil {
-		if answers.Asset == "" {
+var errNoImage = errors.New("choose a bundled image or type a path")
+
+// AnalyzeAnswers are the analyse form's values.
+type AnalyzeAnswers struct {
+	Asset        string // Picked file name.
+	ImagePath    string // Typed path, which wins over Asset.
+	Features     []string
+	Demo         bool
+	ModelID      string
+	DocumentType string // From the flag; the form does not ask.
+}
+
+// Image is the image to send to the CLI.
+func (a AnalyzeAnswers) Image() string { return chosen(a.ImagePath, a.Asset) }
+
+// Validate reports whether the form can be run.
+func (a AnalyzeAnswers) Validate() error {
+	if a.Image() == "" {
+		return errNoImage
+	}
+	return run.ValidateFeatureNames(a.Features)
+}
+
+// Seed pre-fills the forms from flags.
+type Seed struct {
+	Image        string
+	Features     []string
+	Live         bool
+	ModelID      string
+	DocumentType string
+}
+
+// AnalyzeDefaults seeds the analyse form. An image outside the gallery goes into the
+// path field: a select drops a value that is not among its options.
+func AnalyzeDefaults(seed Seed, entries []gallery.Entry) AnalyzeAnswers {
+	answers := AnalyzeAnswers{Features: seed.Features, Demo: !seed.Live, ModelID: seed.ModelID, DocumentType: seed.DocumentType}
+	if len(answers.Features) == 0 {
+		answers.Features = slices.Clone(run.Features)
+	}
+	if entry, ok := gallery.Find(entries, seed.Image); ok && !seed.Live {
+		answers.Asset = entry.Filename
+	} else {
+		answers.ImagePath = strings.TrimSpace(seed.Image)
+		if len(entries) > 0 {
 			answers.Asset = entries[0].Filename
 		}
-		fields = append(fields, huh.NewSelect[string]().
-			Title("Gallery asset").
-			Description("Bundled demo images. Ignored when a path is given below.").
-			Options(options...).
-			Value(&answers.Asset))
 	}
-
-	return append(fields,
-		optionalText("Image path (optional)",
-			"Overrides the gallery asset. Needed in live mode when no asset is shown.",
-			"path/to/image.jpg", &answers.ImagePath),
-
-		huh.NewMultiSelect[string]().
-			Title("Features").
-			Description("The five vision features. Clear all to run every feature the image supports.").
-			Options(FeatureOptions()...).
-			Value(&answers.Features),
-
-		optionalText("Custom model OCID (optional)",
-			"Only used by classification and detection.",
-			"ocid1.vision.oc1..", &answers.ModelID),
-
-		modeField(&answers.Demo, "Demo mode needs no OCI credentials and never calls OCI."),
-	)
+	return answers
 }
 
-// AnalyzeForm builds the analyze form.
-//
-// One group: huh's accessible path runs only a form's FIRST group, so a
-// multi-group form would silently never ask the later questions.
+// AnalyzeForm builds the analyse form.
 func AnalyzeForm(answers *AnalyzeAnswers, entries []gallery.Entry) *huh.Form {
-	return themed(huh.NewForm(
-		huh.NewGroup(analyzeFields(answers, entries)...).Title("Analyze"),
-	))
-}
-
-// ValidateImageRequired reports whether a usable image was chosen.
-//
-// It runs after the form completes rather than inside a field validator, because
-// which of the two image fields is authoritative depends on both.
-func ValidateImageRequired(answers AnalyzeAnswers) error {
-	if answers.Image() == "" {
-		return errors.New("choose a gallery asset or type an image path")
+	var fields []huh.Field
+	if len(entries) > 0 {
+		fields = append(fields, picker("Bundled image", entries, &answers.Asset))
 	}
-	return nil
+	return themed(append(fields,
+		pathField("image path", len(entries) > 0, &answers.ImagePath),
+		featuresField(&answers.Features),
+		input("Custom model OCID", "Optional. Used by classification and detection.", &answers.ModelID),
+		modeField(&answers.Demo),
+	)...)
 }
 
 // CompareAnswers are the compare form's values.
@@ -276,210 +174,155 @@ type CompareAnswers struct {
 	Demo      bool
 }
 
-// LeftImage and RightImage resolve each side, a typed path winning over the picker.
-func (a CompareAnswers) LeftImage() string  { return resolvePair(a.LeftPath, a.Left) }
-func (a CompareAnswers) RightImage() string { return resolvePair(a.RightPath, a.Right) }
+// LeftImage and RightImage are the images to send to the CLI.
+func (a CompareAnswers) LeftImage() string  { return chosen(a.LeftPath, a.Left) }
+func (a CompareAnswers) RightImage() string { return chosen(a.RightPath, a.Right) }
 
-func resolvePair(path, asset string) string {
-	if trimmed := strings.TrimSpace(path); trimmed != "" {
-		return trimmed
+// Validate reports whether the form can be run.
+func (a CompareAnswers) Validate() error {
+	if a.LeftImage() == "" || a.RightImage() == "" {
+		return errors.New("compare needs a left and a right image")
 	}
-	return strings.TrimSpace(asset)
+	return run.ValidateFeatureNames(a.Features)
 }
 
-// compareFields are the compare questions.
-func compareFields(answers *CompareAnswers, entries []gallery.Entry) []huh.Field {
-	fields := []huh.Field{}
-
-	if options := ImageOptions(entries); options != nil {
-		if answers.Left == "" {
-			answers.Left = entries[0].Filename
+// CompareDefaults starts from the first two images with the same features, since
+// images with nothing in common have nothing to compare.
+func CompareDefaults(demo bool, entries []gallery.Entry) CompareAnswers {
+	answers := CompareAnswers{Demo: demo}
+	for i, left := range entries {
+		for _, right := range entries[i+1:] {
+			if slices.Equal(left.Features, right.Features) {
+				answers.Left, answers.Right = left.Filename, right.Filename
+				return answers
+			}
 		}
-		if answers.Right == "" {
-			answers.Right = entries[min(1, len(entries)-1)].Filename
-		}
-		fields = append(fields,
-			huh.NewSelect[string]().
-				Title("Left image").
-				Options(options...).
-				Value(&answers.Left),
-			huh.NewSelect[string]().
-				Title("Right image").
-				Options(options...).
-				Value(&answers.Right))
 	}
-
-	return append(fields,
-		optionalText("Left path (optional)", "Overrides the left gallery asset.", "", &answers.LeftPath),
-		optionalText("Right path (optional)", "Overrides the right gallery asset.", "", &answers.RightPath),
-
-		huh.NewMultiSelect[string]().
-			Title("Features").
-			Description("Leave empty to compare every feature the images support.").
-			Options(FeatureOptions()...).
-			Value(&answers.Features),
-
-		modeField(&answers.Demo, "Demo mode needs no OCI credentials."),
-	)
+	return answers
 }
 
 // CompareForm builds the compare form.
 func CompareForm(answers *CompareAnswers, entries []gallery.Entry) *huh.Form {
-	return themed(huh.NewForm(
-		huh.NewGroup(compareFields(answers, entries)...).Title("Compare"),
-	))
-}
-
-// ValidateComparePairs checks both sides were given.
-func ValidateComparePairs(answers CompareAnswers) error {
-	if answers.LeftImage() == "" || answers.RightImage() == "" {
-		return errors.New("compare needs both a left and a right image")
+	havePicker := len(entries) > 0
+	var fields []huh.Field
+	if havePicker {
+		fields = append(fields, picker("Left image", entries, &answers.Left))
 	}
-	return nil
+	fields = append(fields, pathField("left path", havePicker, &answers.LeftPath))
+	if havePicker {
+		fields = append(fields, picker("Right image", entries, &answers.Right))
+	}
+	return themed(append(fields,
+		pathField("right path", havePicker, &answers.RightPath),
+		featuresField(&answers.Features),
+		modeField(&answers.Demo),
+	)...)
 }
 
 // WorkflowAnswers are the workflow form's values.
 type WorkflowAnswers struct {
-	Kind string
-	// Asset is the chosen gallery filename; ImagePath overrides it.
-	Asset     string
-	ImagePath string
-	Query     string
-	Demo      bool
+	Kind         string
+	Asset        string // Picked file name, or several separated by commas.
+	ImagePath    string
+	Query        string
+	DocumentType string // Used by receipt.
+	Demo         bool
 }
 
-// Image resolves the image the workflow should run against.
-func (a WorkflowAnswers) Image() string {
-	if trimmed := strings.TrimSpace(a.ImagePath); trimmed != "" {
-		return trimmed
+// Image is the image, or the comma-separated images, to send to the CLI.
+func (a WorkflowAnswers) Image() string { return chosen(a.ImagePath, a.Asset) }
+
+// Validate reports whether the form can be run.
+func (a WorkflowAnswers) Validate() error {
+	if a.Image() == "" {
+		return errNoImage
 	}
-	return strings.TrimSpace(a.Asset)
+	_, err := run.Workflow("", a.Kind, a.Image(), a.Query, a.Demo)
+	return err
 }
 
-// WorkflowOptions builds the workflow kind options.
-func WorkflowOptions() []huh.Option[string] {
-	labels := map[string]string{
-		"receipt":        "Receipt - extract invoice fields",
-		"shelf":          "Shelf audit - count objects on shelves",
-		"inspection":     "Inspection - classify, detect and read text",
-		"archive-search": "Archive search - find a value across images",
+// workflowFeatures are the results each workflow reads.
+var workflowFeatures = map[string][]string{
+	"receipt":        {"document"},
+	"shelf":          {"detection"},
+	"inspection":     {"classification", "detection", "text"},
+	"archive-search": {"document"},
+}
+
+// workflowImages offers only the bundled images a workflow can use. A search starts
+// with all of them at once.
+func workflowImages(kind string, entries []gallery.Entry) []huh.Option[string] {
+	var usable []gallery.Entry
+	var names []string
+	for _, entry := range entries {
+		if entry.Has(workflowFeatures[kind]...) {
+			usable = append(usable, entry)
+			names = append(names, entry.Filename)
+		}
 	}
-	options := make([]huh.Option[string], 0, len(run.WorkflowKinds))
-	for _, kind := range run.WorkflowKinds {
-		options = append(options, huh.NewOption(labels[kind], kind))
+	options := ImageOptions(usable)
+	if kind == "archive-search" && len(names) > 1 {
+		all := huh.NewOption("All bundled documents", strings.Join(names, ","))
+		options = append([]huh.Option[string]{all}, options...)
 	}
 	return options
 }
 
-// workflowFields are the workflow questions.
-func workflowFields(answers *WorkflowAnswers, entries []gallery.Entry) []huh.Field {
-	if answers.Kind == "" {
-		answers.Kind = run.WorkflowKinds[0]
+// WorkflowDefaults starts with the first workflow and an image it can use.
+func WorkflowDefaults(demo bool, entries []gallery.Entry) WorkflowAnswers {
+	answers := WorkflowAnswers{Kind: run.WorkflowKinds[0], Demo: demo}
+	if options := workflowImages(answers.Kind, entries); len(options) > 0 {
+		answers.Asset = options[0].Value
 	}
-	fields := []huh.Field{
-		huh.NewSelect[string]().
-			Title("Workflow").
-			Options(WorkflowOptions()...).
-			Value(&answers.Kind),
-	}
-
-	if options := ImageOptions(entries); options != nil {
-		if answers.Asset == "" {
-			answers.Asset = entries[0].Filename
-		}
-		fields = append(fields, huh.NewSelect[string]().
-			Title("Gallery asset").
-			Description("Ignored when a path is given below.").
-			Options(options...).
-			Value(&answers.Asset))
-	}
-
-	return append(fields,
-		optionalText("Image path (optional)", "Overrides the gallery asset.", "", &answers.ImagePath),
-		optionalText("Query (archive-search only)",
-			"Required by archive-search, ignored by the other workflows.", "INV-1001", &answers.Query),
-		modeField(&answers.Demo, "Demo mode needs no OCI credentials."),
-	)
+	return answers
 }
 
 // WorkflowForm builds the workflow form.
 func WorkflowForm(answers *WorkflowAnswers, entries []gallery.Entry) *huh.Form {
-	return themed(huh.NewForm(
-		huh.NewGroup(workflowFields(answers, entries)...).Title("Workflow"),
-	))
+	fields := []huh.Field{
+		huh.NewSelect[string]().
+			Title("Workflow").
+			Options(
+				huh.NewOption("Receipt: read an invoice and check its arithmetic", "receipt"),
+				huh.NewOption("Shelf: count objects and flag doubtful ones", "shelf"),
+				huh.NewOption("Inspection: labels, objects and text together", "inspection"),
+				huh.NewOption("Archive search: find a term across documents", "archive-search"),
+			).
+			Value(&answers.Kind),
+	}
+
+	havePicker, most := false, 0
+	for _, kind := range run.WorkflowKinds {
+		most = max(most, len(workflowImages(kind, entries)))
+	}
+	if options := workflowImages(answers.Kind, entries); len(options) > 0 {
+		havePicker = true
+		fields = append(fields, huh.NewSelect[string]().
+			Title("Bundled image").
+			Options(options...).
+			OptionsFunc(func() []huh.Option[string] { return workflowImages(answers.Kind, entries) }, &answers.Kind).
+			Height(most+1).
+			Value(&answers.Asset))
+	}
+
+	return themed(append(fields,
+		pathField("image path", havePicker, &answers.ImagePath),
+		input("Search term", "Archive search only, for example INV-1001.", &answers.Query),
+		input("Document type", "Receipt only: invoice, receipt and others. Empty means invoice.", &answers.DocumentType),
+		modeField(&answers.Demo),
+	)...)
 }
 
-// ValidateWorkflow checks the workflow can actually be run.
-//
-// The archive-search query rule is enforced here as well as in run.Workflow, so
-// the user is told in the form instead of by a failed subprocess.
-func ValidateWorkflow(answers WorkflowAnswers) error {
-	if err := run.ValidateWorkflowKind(answers.Kind); err != nil {
-		return err
-	}
-	if answers.Image() == "" {
-		return errors.New("choose a gallery asset or type an image path")
-	}
-	if answers.Kind == "archive-search" && strings.TrimSpace(answers.Query) == "" {
-		return errors.New("archive-search needs a query")
-	}
-	return nil
-}
+// ConfigAnswers are the credential check's values.
+type ConfigAnswers struct{ Profile string }
 
-// ConfigAnswers are the configuration check's values.
-type ConfigAnswers struct {
-	Demo    bool
-	Profile string
-}
-
-// configFields are the configuration questions.
-func configFields(answers *ConfigAnswers) []huh.Field {
-	return []huh.Field{
-		huh.NewConfirm().
-			Title("Check demo mode or live credentials?").
-			Description("Demo mode always succeeds. Live mode validates the OCI config file.").
-			Affirmative("Demo").
-			Negative("Live").
-			Value(&answers.Demo),
-
-		optionalText("OCI profile (optional)",
-			"Passed as --profile; ignored in demo mode.", "DEFAULT", &answers.Profile),
-	}
-}
-
-// ConfigForm builds the configuration-check form.
+// ConfigForm builds the credential check form.
 func ConfigForm(answers *ConfigAnswers) *huh.Form {
-	return themed(huh.NewForm(
-		huh.NewGroup(configFields(answers)...).Title("Configuration"),
-	))
+	return themed(input("OCI profile", "Checks ~/.oci/config. Leave empty for the default profile.", &answers.Profile))
 }
 
-// themed attaches the project theme, the accessibility flag and an explicit
-// keymap.
-//
-// The keymap is not optional: a bare huh field has none, so keystrokes would be
-// silently ignored.
-func themed(form *huh.Form) *huh.Form {
-	return form.
+func themed(fields ...huh.Field) *huh.Form {
+	return huh.NewForm(huh.NewGroup(fields...)).
 		WithTheme(huh.ThemeFunc(huhstyle.Theme)).
-		WithAccessible(huhstyle.Accessible()).
-		WithKeyMap(huh.NewDefaultKeyMap())
-}
-
-// ValidateDefaulted accepts an empty answer as "keep the value already in the field".
-//
-// It exists for accessible mode. huh's screen-reader path runs a field's validator
-// on the raw line and only afterwards substitutes the field's default
-// (internal/accessibility/accessibility.go:PromptString returns
-// cmp.Or(strings.TrimSpace(input), defaultValue)), and it never prints that
-// default. A pre-filled field whose validator rejects "" therefore keeps
-// re-prompting on a bare Enter, so a screen-reader user cannot accept a value they
-// cannot see.
-func ValidateDefaulted(inner func(string) error) func(string) error {
-	return func(s string) error {
-		if strings.TrimSpace(s) == "" {
-			return nil
-		}
-		return inner(s)
-	}
+		WithShowHelp(false)
 }

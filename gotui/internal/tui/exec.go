@@ -5,170 +5,101 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jasperan/oci-vision-ai/gotui/internal/run"
 )
 
-// DefaultTimeout bounds every subprocess.
-//
-// A live OCI Vision call is slow but has to end; without a bound an unreachable
-// service would hang the TUI forever, which is the failure mode this front-end
-// exists to avoid. Demo mode returns in milliseconds, so the bound is generous.
+// DefaultTimeout bounds every CLI call. A live OCI request can be slow, but it has
+// to end.
 const DefaultTimeout = 5 * time.Minute
 
-// Executor runs a prepared invocation. It is an interface so the model's
-// form-to-invocation logic can be tested without a CLI on PATH or an OCI account,
-// which is the only way it can be tested here.
+// Executor runs a CLI call and returns its stdout. columns is the width for output
+// the CLI lays out itself; 0 leaves it alone.
 type Executor interface {
-	Run(inv run.Invocation, timeout time.Duration) ([]byte, error)
+	Run(ctx context.Context, inv run.Invocation, columns int) ([]byte, error)
 }
 
-// ShellExec runs the real oci-vision CLI.
-type ShellExec struct {
-	// Dir is the working directory for the child; empty means inherit.
-	//
-	// It matters: demo mode resolves a bare gallery filename against the repo's
-	// bundled assets, so the child must start in the checkout.
-	Dir string
-}
+// ShellExec runs the real CLI in the current directory, so relative image paths mean
+// what the user typed.
+type ShellExec struct{}
 
-// Run executes the invocation and returns stdout.
-//
-// stdout and stderr are captured separately because the JSON document is the
-// whole of stdout on success, while anything Rich printed -- an error panel, a
-// warning -- lands on stderr. Merging them would corrupt the JSON.
-func (e ShellExec) Run(inv run.Invocation, timeout time.Duration) ([]byte, error) {
-	if len(inv.Argv) == 0 {
-		return nil, errors.New("empty invocation")
-	}
-
-	ctx := context.Background()
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-
+// Run implements Executor. JSON is the whole of stdout; errors arrive on stderr.
+func (ShellExec) Run(ctx context.Context, inv run.Invocation, columns int) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, inv.Argv[0], inv.Argv[1:]...)
-	cmd.Dir = e.Dir
+	if columns > 0 {
+		cmd.Env = append(os.Environ(), "COLUMNS="+strconv.Itoa(columns))
+	}
+	cmd.WaitDelay = time.Second
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
 	err := cmd.Run()
-
-	if ctx.Err() == context.DeadlineExceeded {
-		return stdout.Bytes(), fmt.Errorf("timed out after %s", timeout)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return stdout.Bytes(), nil
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return nil, errors.New("the call timed out; -timeout sets a longer limit")
+	case !errors.As(err, &exit):
+		return nil, fmt.Errorf("cannot run %s: %w", inv.Argv[0], err)
 	}
-	if err != nil {
-		if _, lookErr := exec.LookPath(inv.Argv[0]); lookErr != nil {
-			return nil, fmt.Errorf("%s not found on PATH: %w", inv.Argv[0], lookErr)
-		}
-		// The CLI's own message is far more useful than "exit status 1".
-		if message := bestErrorLine(stderr.String(), stdout.String()); message != "" {
-			return stdout.Bytes(), errors.New(message)
-		}
-		return stdout.Bytes(), err
+	if message := cliError(stderr.String()); message != "" {
+		return stdout.Bytes(), errors.New(message)
 	}
-	return stdout.Bytes(), nil
+	return stdout.Bytes(), err
 }
 
-// errorLine matches the CLI's Rich-rendered failure, e.g.
-//
-//	Error: Demo asset not found: missing.png. Known demo assets: ...
-//
-// and its exception form ("FileNotFoundError: ...").
-var errorLine = regexp.MustCompile(`^(Error:|[A-Za-z_][A-Za-z0-9_.]*(Error|Exception)\s*:)`)
+var (
+	exceptionLine = regexp.MustCompile(`^[A-Za-z_][\w.]*(Error|Exception):`)
+	boxBorder     = regexp.MustCompile(`^[╭╰]`)
+)
 
-// bestErrorLine picks the most useful line out of captured output.
-//
-// Order: the CLI's own "Error:" line first, then a real exception header, then
-// the first line that is actually words. Panels are box-drawn, so border
-// characters are stripped before a line is considered.
-func bestErrorLine(streams ...string) string {
-	fallback := ""
-	for _, stream := range streams {
-		for _, line := range strings.Split(stream, "\n") {
-			text := strings.TrimSpace(stripANSI(line))
-			text = strings.Trim(text, "│┃─╭╮╰╯ ")
-			text = strings.TrimSpace(text)
-			if text == "" || !hasWordRune(text) {
-				continue
-			}
-			if errorLine.MatchString(text) {
-				return text
-			}
-			if fallback == "" {
-				fallback = text
-			}
+// cliError finds the message in the CLI's stderr. It is, in order: what follows
+// "Error:", the last line of a traceback, the contents of a usage error's box, or
+// whatever was printed.
+func cliError(stderr string) string {
+	text := strings.TrimSpace(stripANSI(stderr))
+	if _, message, found := strings.Cut("\n"+text, "\nError: "); found {
+		return strings.TrimSpace(message)
+	}
+	lines := strings.Split(text, "\n")
+	if last := lines[len(lines)-1]; exceptionLine.MatchString(last) {
+		return last
+	}
+	var boxed []string
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if inner, ok := strings.CutPrefix(line, "│"); ok && !boxBorder.MatchString(line) {
+			boxed = append(boxed, strings.TrimSpace(strings.TrimSuffix(inner, "│")))
 		}
 	}
-	return fallback
-}
-
-func hasWordRune(s string) bool {
-	return strings.IndexFunc(s, func(r rune) bool {
-		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
-	}) >= 0
-}
-
-// stripANSI removes SGR sequences so a Rich-coloured message can be matched.
-func stripANSI(s string) string {
-	var b strings.Builder
-	escaping := false
-	for _, r := range s {
-		switch {
-		case escaping:
-			if r == 'm' {
-				escaping = false
-			}
-		case r == 0x1b:
-			escaping = true
-		default:
-			b.WriteRune(r)
-		}
+	if len(boxed) > 0 {
+		return strings.TrimSpace(strings.Join(boxed, " "))
 	}
-	return b.String()
+	return text
 }
 
-// ExtractJSON returns the JSON document inside captured stdout.
-//
-// The CLI prints one document, but a future warning line printed ahead of it would
-// otherwise break the decode, so the document is located by its own delimiters: the
-// earliest '[' or '{' starts it, and the last matching closer ends it. Choosing the
-// opener by position, not by trying objects first, is what keeps a top-level array
-// from being silently unwrapped into its first element.
-func ExtractJSON(stdout []byte) ([]byte, error) {
+func stripANSI(s string) string { return ansi.Strip(s) }
+
+// extractJSON returns the JSON document in stdout. A library warning printed around
+// it is ignored.
+func extractJSON(stdout []byte) ([]byte, error) {
 	text := stripANSI(string(stdout))
-
-	objectStart := strings.Index(text, "{")
-	arrayStart := strings.Index(text, "[")
-
-	start, closer := objectStart, "}"
-	if arrayStart >= 0 && (objectStart < 0 || arrayStart < objectStart) {
-		start, closer = arrayStart, "]"
-	}
-	if start < 0 {
-		return nil, fmt.Errorf("the CLI returned no JSON document: %s", firstLine(text))
-	}
-
-	end := strings.LastIndex(text, closer)
-	if end < start {
-		return nil, fmt.Errorf("the CLI returned no JSON document: %s", firstLine(text))
+	start, end := strings.Index(text, "{"), strings.LastIndex(text, "}")
+	if start < 0 || end < start {
+		first, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+		if first == "" {
+			return nil, errors.New("the CLI printed nothing")
+		}
+		return nil, fmt.Errorf("the CLI returned no JSON: %s", ansi.Truncate(first, 160, "…"))
 	}
 	return []byte(text[start : end+1]), nil
-}
-
-// firstLine returns the first non-empty line, for an error message.
-func firstLine(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		if trimmed := strings.TrimSpace(line); trimmed != "" {
-			return Truncate(trimmed, 160)
-		}
-	}
-	return "(no output)"
 }

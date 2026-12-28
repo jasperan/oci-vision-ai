@@ -13,12 +13,12 @@ func TestResolvePrecedence(t *testing.T) {
 		opts Options
 		want string
 	}{
-		{"gallery wins over everything", Options{GalleryFlag: true, Image: "a.png", ShowcaseFlag: true}, ActionGallery},
-		{"config beats an image", Options{ConfigFlag: true, Image: "a.png"}, ActionConfig},
+		{"gallery wins over everything", Options{Gallery: true, Image: "a.png", Showcase: true}, ActionGallery},
+		{"config beats an image", Options{Config: true, Image: "a.png"}, ActionConfig},
 		{"compare beats an image", Options{Left: "a.png", Right: "b.png", Image: "c.png"}, ActionCompare},
 		{"workflow beats a bare image", Options{Workflow: "receipt", Image: "a.png"}, ActionWorkflow},
 		{"feature beats a bare image", Options{Feature: "classification", Image: "a.png"}, ActionFeature},
-		{"showcase stands alone", Options{ShowcaseFlag: true}, ActionShowcase},
+		{"showcase stands alone", Options{Showcase: true}, ActionShowcase},
 		{"a bare image analyses", Options{Image: "a.png"}, ActionAnalyze},
 	}
 
@@ -41,7 +41,7 @@ func TestResolveNeverPrompts(t *testing.T) {
 		t.Fatal("empty options must be refused")
 	}
 	message := err.Error()
-	for _, want := range []string{"--image", "--workflow", "--showcase", "--gallery", "--config"} {
+	for _, want := range []string{"-image", "-workflow", "-compare-left", "-showcase", "-gallery", "-config"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("usage message should mention %q, got %q", want, message)
 		}
@@ -49,11 +49,15 @@ func TestResolveNeverPrompts(t *testing.T) {
 }
 
 func TestResolveRejectsHalfAComparison(t *testing.T) {
-	if _, err := Resolve(Options{Left: "a.png"}); err == nil {
-		t.Fatal("a comparison with one side must be refused")
-	}
-	if _, err := Resolve(Options{Right: "b.png"}); err == nil {
-		t.Fatal("a comparison with one side must be refused")
+	for _, options := range []Options{{Left: "a.png"}, {Right: "b.png"}} {
+		_, err := Resolve(options)
+		if err == nil {
+			t.Fatal("a comparison with one side must be refused")
+		}
+		// The message has to name flags that exist.
+		if !strings.Contains(err.Error(), "-compare-left") || !strings.Contains(err.Error(), "-compare-right") {
+			t.Errorf("error = %q", err)
+		}
 	}
 }
 
@@ -90,10 +94,9 @@ func TestResolveRequiresAnImageForImageActions(t *testing.T) {
 	}
 }
 
-// TestDemoIsTheDefault pins the repo's stated convention (CLAUDE.md: demo mode is
-// the default entry point), so the UI never demands OCI credentials to start.
+// TestDemoIsTheDefault pins the repo's stated convention so the UI never demands OCI credentials to start.
 func TestDemoIsTheDefault(t *testing.T) {
-	plan, err := Resolve(Options{Image: "dog_closeup.jpg"})
+	plan, err := Resolve(Options{Image: "street_dogs.jpg"})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -101,7 +104,7 @@ func TestDemoIsTheDefault(t *testing.T) {
 		t.Error("demo mode should be the default")
 	}
 
-	live, err := Resolve(Options{Image: "dog_closeup.jpg", Live: true})
+	live, err := Resolve(Options{Image: "street_dogs.jpg", Live: true})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -110,15 +113,20 @@ func TestDemoIsTheDefault(t *testing.T) {
 	}
 }
 
-// TestDemoBeatsLiveWhenBothAreGiven keeps the outcome deterministic rather than
-// dependent on flag order.
-func TestDemoBeatsLiveWhenBothAreGiven(t *testing.T) {
-	plan, err := Resolve(Options{Image: "a.png", Live: true, Demo: true})
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
+// An action flag must run its action in a terminal too, not open a form that ignores it.
+func TestHasAction(t *testing.T) {
+	for _, options := range []Options{
+		{Gallery: true}, {Config: true}, {Showcase: true}, {Left: "a.png"}, {Right: "a.png"},
+		{Workflow: "receipt"}, {Feature: "text"},
+	} {
+		if !options.HasAction() {
+			t.Errorf("%+v names an action", options)
+		}
 	}
-	if plan.Demo {
-		t.Error("--live is the explicit opt-out and must win")
+	for _, options := range []Options{{}, {Image: "a.png", Features: "text", Live: true}} {
+		if options.HasAction() {
+			t.Errorf("%+v still has questions to ask", options)
+		}
 	}
 }
 
@@ -148,7 +156,7 @@ func TestResolveRejectsAnInvalidFeatureList(t *testing.T) {
 // TestResolveTrimsWhitespace keeps a shell-quoted value from reaching argv with
 // stray spaces.
 func TestResolveTrimsWhitespace(t *testing.T) {
-	plan, err := Resolve(Options{Image: "  dog_closeup.jpg  ", Left: "  a.png ", Right: " b.png  "})
+	plan, err := Resolve(Options{Image: "  street_dogs.jpg  ", Left: "  a.png ", Right: " b.png  "})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}

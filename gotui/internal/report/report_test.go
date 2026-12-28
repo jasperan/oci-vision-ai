@@ -1,327 +1,223 @@
 package report
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
-// The fixtures below are trimmed copies of real `oci-vision ... --output-format
-// json` output. Field names are the contract between this front-end and the
-// Python models, so they are asserted rather than assumed.
+// load decodes real CLI output from testdata, so a renamed JSON field shows up here
+// as a lost value once the file is captured again.
+func load[T any](t *testing.T, name string) T {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := Decode[T](data)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return value
+}
 
-const analysisJSON = `{
-  "image_path": "dog_closeup.jpg",
-  "classification": {
-    "model_version": "1.5.97",
-    "labels": [
-      {"name": "Dog", "confidence": 0.9925129, "confidence_pct": 99.25},
-      {"name": "Vegetation", "confidence": 0.9876839, "confidence_pct": 98.77}
-    ]
-  },
-  "detection": {
-    "model_version": "1.3.557",
-    "objects": [
-      {
-        "name": "Dog",
-        "confidence": 0.98203605,
-        "bounding_polygon": {
-          "normalized_vertices": [{"x": 0.32, "y": 0.37}],
-          "center": [0.39111328125, 0.5017361111111112]
-        },
-        "confidence_pct": 98.2
-      }
-    ]
-  },
-  "text": null,
-  "faces": null,
-  "document": null,
-  "elapsed_seconds": 0.001,
-  "available_features": ["classification", "detection"],
-  "insights": ["Top label: Dog (99.2%)"]
-}`
+func keys[V any](o Ordered[V]) []string {
+	out := make([]string, len(o))
+	for i, pair := range o {
+		out[i] = pair.Key
+	}
+	return out
+}
+
+func equal(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s = %q, want %q", what, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%s = %q, want %q", what, got, want)
+		}
+	}
+}
 
 func TestDecodeAnalysis(t *testing.T) {
-	analysis, err := Decode[Analysis]([]byte(analysisJSON))
-	if err != nil {
-		t.Fatalf("Decode: %v", err)
-	}
+	analysis := load[Analysis](t, "analysis_street_dogs.json")
 
-	if analysis.ImagePath != "dog_closeup.jpg" {
+	if analysis.ImagePath != "street_dogs.jpg" {
 		t.Errorf("ImagePath = %q", analysis.ImagePath)
 	}
-	if analysis.Classification == nil || len(analysis.Classification.Labels) != 2 {
-		t.Fatalf("classification not decoded: %+v", analysis.Classification)
+	if analysis.Classification == nil || len(analysis.Classification.Labels) != 130 {
+		t.Fatalf("classification = %+v, want 130 labels", analysis.Classification)
 	}
-	if got := analysis.Classification.Labels[0].ConfidencePct; got != 99.25 {
-		t.Errorf("first label confidence_pct = %v, want 99.25", got)
+	if analysis.Detection == nil || len(analysis.Detection.Objects) != 11 {
+		t.Fatalf("detection = %+v, want 11 objects", analysis.Detection)
 	}
-	if analysis.Detection == nil || len(analysis.Detection.Objects) != 1 {
-		t.Fatalf("detection not decoded: %+v", analysis.Detection)
+	if bull := analysis.Detection.Objects[3]; bull.Name != "Bull" || bull.Confidence < 0.95 {
+		t.Errorf("fourth object = %+v, want the bull", bull)
 	}
-	if got := len(analysis.Detection.Objects[0].BoundingPolygon.Center); got != 2 {
-		t.Errorf("bounding polygon center has %d values, want 2", got)
-	}
-	// A feature the image does not support must stay nil, not decode to an empty
-	// struct: the UI uses nil to decide which panes to draw.
+	// Absent features must stay nil: nil decides which sections are drawn.
 	if analysis.Text != nil || analysis.Faces != nil || analysis.Document != nil {
-		t.Errorf("absent features decoded as non-nil: text=%v faces=%v document=%v",
-			analysis.Text, analysis.Faces, analysis.Document)
+		t.Error("features the CLI did not return decoded as present")
 	}
-	if len(analysis.Insights) != 1 {
-		t.Errorf("insights = %v", analysis.Insights)
-	}
-	if len(analysis.AvailableFeatures) != 2 {
-		t.Errorf("available_features = %v", analysis.AvailableFeatures)
+	if len(analysis.Insights) != 5 {
+		t.Errorf("insights = %q", analysis.Insights)
 	}
 }
 
-const documentJSON = `{
-  "image_path": "invoice_demo.png",
-  "document": {
-    "model_version": "1.0",
-    "fields": [
-      {"field_type": "KEY_VALUE", "label": "Invoice Number", "value": "INV-1001", "confidence": 0.97}
-    ],
-    "tables": [
-      {
-        "row_count": 2,
-        "column_count": 3,
-        "header_rows": ["Item", "Qty", "Price"],
-        "body_rows": [["Widget", "2", "$10.00"]],
-        "confidence": 0.96
-      }
-    ],
-    "full_text": "INV-1001",
-    "page_count": 1
-  },
-  "available_features": ["document"],
-  "insights": ["Document fields: 2, tables: 1"]
-}`
+func TestDecodeDocument(t *testing.T) {
+	document := load[Analysis](t, "analysis_invoice_revised.json").Document
+	if document == nil || document.PageCount != 1 || len(document.Fields) != 7 || len(document.Tables) != 1 {
+		t.Fatalf("document = %+v", document)
+	}
+	if first := document.Fields[0]; first.Label != "InvoiceId" || first.Value != "INV-1001" || first.Title() != "Invoice Number" {
+		t.Errorf("first field = %+v", first)
+	}
+	table := document.Tables[0]
+	equal(t, "header", table.HeaderRows, []string{"Description", "Qty", "Unit price", "Amount"})
+	equal(t, "first row", table.BodyRows[0], []string{"Survey lens, 35 mm", "3", "£340.00", "£1,020.00"})
+}
 
-func TestDecodeDocumentResult(t *testing.T) {
-	analysis, err := Decode[Analysis]([]byte(documentJSON))
-	if err != nil {
-		t.Fatalf("Decode: %v", err)
-	}
-	if analysis.Document == nil {
-		t.Fatal("document result not decoded")
-	}
-	if analysis.Document.PageCount != 1 {
-		t.Errorf("PageCount = %d", analysis.Document.PageCount)
-	}
-	if len(analysis.Document.Fields) != 1 || analysis.Document.Fields[0].Value != "INV-1001" {
-		t.Errorf("fields = %+v", analysis.Document.Fields)
-	}
-	if len(analysis.Document.Tables) != 1 {
-		t.Fatalf("tables = %+v", analysis.Document.Tables)
-	}
-	table := analysis.Document.Tables[0]
-	if len(table.HeaderRows) != 3 || len(table.BodyRows) != 1 || len(table.BodyRows[0]) != 3 {
-		t.Errorf("table shape = headers %v body %v", table.HeaderRows, table.BodyRows)
+func TestFieldTitles(t *testing.T) {
+	for want, field := range map[string]DocumentField{
+		"Total Due":     {Label: "InvoiceTotal", Printed: " Total Due: "},
+		"Invoice Total": {Label: "InvoiceTotal"},
+		"Subtotal":      {Label: "Subtotal"},
+	} {
+		if got := field.Title(); got != want {
+			t.Errorf("Title(%+v) = %q, want %q", field, got, want)
+		}
 	}
 }
 
-// TestDecodeTextAndFaces covers the two shapes whose nested lists matter for
-// rendering (OCR words and face landmarks).
 func TestDecodeTextAndFaces(t *testing.T) {
-	textJSON := `{
-      "image_path": "sign_board.png",
-      "text": {
-        "model_version": "1.0",
-        "lines": [{"text": "STOP", "confidence": 0.99,
-          "bounding_polygon": {"normalized_vertices": [], "center": [0.32, 0.21]},
-          "words": [{"text": "STOP", "confidence": 0.99,
-            "bounding_polygon": {"normalized_vertices": [], "center": [0.32, 0.21]}}]}],
-        "full_text": "STOP\nSCHOOL XING"
-      },
-      "available_features": ["text"], "insights": ["OCR extracted 2 line(s)"]}`
-
-	analysis, err := Decode[Analysis]([]byte(textJSON))
-	if err != nil {
-		t.Fatalf("Decode: %v", err)
-	}
-	if analysis.Text == nil || len(analysis.Text.Lines) != 1 {
-		t.Fatalf("text not decoded: %+v", analysis.Text)
-	}
-	if got := len(analysis.Text.Lines[0].Words); got != 1 {
-		t.Errorf("words = %d, want 1", got)
-	}
-	if analysis.Text.FullText != "STOP\nSCHOOL XING" {
-		t.Errorf("full_text = %q", analysis.Text.FullText)
+	text := load[Analysis](t, "analysis_departures_board.json").Text
+	if text == nil || len(text.Lines) != 42 || text.Lines[0].Text == "" {
+		t.Fatalf("text = %+v, want 42 lines", text)
 	}
 
-	facesJSON := `{
-      "image_path": "portrait_demo.png",
-      "faces": {
-        "model_version": "1.0",
-        "faces": [{
-          "confidence": 0.98,
-          "bounding_polygon": {"normalized_vertices": [], "center": [0.5, 0.5]},
-          "landmarks": [
-            {"type": "LEFT_EYE", "x": 0.42, "y": 0.4},
-            {"type": "RIGHT_EYE", "x": 0.58, "y": 0.4}
-          ]
-        }]
-      },
-      "available_features": ["faces"], "insights": ["Found 1 face(s)"]}`
-
-	analysis, err = Decode[Analysis]([]byte(facesJSON))
-	if err != nil {
-		t.Fatalf("Decode: %v", err)
+	faces := load[Analysis](t, "analysis_apollo11_crew.json").Faces
+	if faces == nil || len(faces.Faces) != 3 {
+		t.Fatalf("faces = %+v, want 3", faces)
 	}
-	if analysis.Faces == nil || len(analysis.Faces.Faces) != 1 {
-		t.Fatalf("faces not decoded: %+v", analysis.Faces)
-	}
-	if got := analysis.Faces.Faces[0].Landmarks; len(got) != 2 || got[0].Type != "LEFT_EYE" {
-		t.Errorf("landmarks = %+v", got)
+	for i, face := range faces.Faces {
+		if len(face.Landmarks) != 5 {
+			t.Errorf("face %d has %d landmarks, want 5", i+1, len(face.Landmarks))
+		}
+		if face.QualityScore != nil {
+			t.Errorf("face %d: a null quality score decoded as %v", i+1, *face.QualityScore)
+		}
 	}
 }
 
 func TestDecodeComparison(t *testing.T) {
-	const comparisonJSON = `{
-      "left_image": "dog_closeup.jpg",
-      "right_image": "sign_board.png",
-      "shared_features": [],
-      "left_only_features": ["classification", "detection"],
-      "right_only_features": ["text"],
-      "top_label_change": {"left": "Dog", "right": "\u2014", "changed": true},
-      "object_count_delta": -11,
-      "object_deltas": [{"name": "Dog", "left": 5, "right": 0, "delta": -5}],
-      "ocr_similarity": null,
-      "ocr_line_delta": 2,
-      "face_count_delta": 0,
-      "document_field_delta": 0,
-      "document_field_changes": [
-        {"label": "Total Due", "left": "$10.00", "right": null, "changed": true}
-      ],
-      "left_summary": {"image": "dog_closeup.jpg", "features": ["detection"], "feature_count": 1,
-        "top_label": "Dog", "top_confidence_pct": 99.25, "object_count": 11,
-        "object_counts": {"Dog": 5}, "ocr_line_count": 0, "ocr_preview": "",
-        "face_count": 0, "document_field_count": 0, "document_fields": {},
-        "document_table_count": 0, "elapsed_seconds": 0.001},
-      "right_summary": {"image": "sign_board.png", "features": ["text"], "feature_count": 1,
-        "top_label": "\u2014", "top_confidence_pct": null, "object_count": 0,
-        "object_counts": {}, "ocr_line_count": 2, "ocr_preview": "STOP",
-        "face_count": 0, "document_field_count": 0, "document_fields": {},
-        "document_table_count": 0, "elapsed_seconds": 0.0}
-    }`
+	invoices := load[Comparison](t, "comparison_invoices.json")
+	if len(invoices.TableChanges) != 2 || len(invoices.FieldChanges) != 1 {
+		t.Fatalf("changes = %+v and %+v", invoices.TableChanges, invoices.FieldChanges)
+	}
+	quantity := invoices.TableChanges[0]
+	if quantity.Header != "Qty" || quantity.RowLabel != "Survey lens, 35 mm" || *quantity.Left != "2" || *quantity.Right != "3" {
+		t.Errorf("first table change = %+v", quantity)
+	}
+	if invoices.OCRSimilarity != nil {
+		t.Errorf("a null similarity decoded as %v", *invoices.OCRSimilarity)
+	}
 
-	comparison, err := Decode[Comparison]([]byte(comparisonJSON))
-	if err != nil {
-		t.Fatalf("Decode: %v", err)
-	}
-	if comparison.ObjectCountDelta != -11 {
-		t.Errorf("ObjectCountDelta = %d", comparison.ObjectCountDelta)
-	}
-	if len(comparison.ObjectDeltas) != 1 || comparison.ObjectDeltas[0].Delta != -5 {
-		t.Errorf("ObjectDeltas = %+v", comparison.ObjectDeltas)
-	}
-	// A documented negative delta must survive as negative, not be read as |delta|.
-	if !comparison.TopLabelChange.Changed {
-		t.Error("TopLabelChange.Changed = false, want true")
-	}
-	// A null similarity must stay nil so the UI omits the row instead of showing 0.
-	if comparison.OCRSimilarity != nil {
-		t.Errorf("OCRSimilarity = %v, want nil", *comparison.OCRSimilarity)
-	}
-	// A null top confidence must stay nil.
-	if comparison.RightSummary.TopConfidencePct != nil {
-		t.Errorf("right top confidence = %v, want nil", *comparison.RightSummary.TopConfidencePct)
-	}
-	if len(comparison.DocumentFieldChanges) != 1 {
-		t.Fatalf("DocumentFieldChanges = %+v", comparison.DocumentFieldChanges)
-	}
-	change := comparison.DocumentFieldChanges[0]
-	if change.Left == nil || *change.Left != "$10.00" {
-		t.Errorf("change.Left = %v", change.Left)
-	}
-	if change.Right != nil {
-		t.Errorf("change.Right = %v, want nil", *change.Right)
+	mixed := load[Comparison](t, "comparison_dogs_board.json")
+	if !mixed.TopLabel.Changed || mixed.Left.ObjectCount != 11 || mixed.Right.OCRLineCount != 42 {
+		t.Errorf("comparison = %+v", mixed)
 	}
 }
 
 func TestDecodeShowcase(t *testing.T) {
-	const showcaseJSON = `{
-      "generated_at": "2026-09-15T10:14:07.338322+00:00",
-      "demo": true,
-      "asset_count": 4,
-      "workflow_count": 4,
-      "comparison_count": 2,
-      "gallery": [{
-        "id": "dog_closeup", "filename": "dog_closeup.jpg", "description": "A dog",
-        "recommended_features": ["classification"], "command": "oci-vision analyze dog_closeup.jpg --demo",
-        "summary": {"image": "dog_closeup.jpg", "features": ["classification"], "feature_count": 1,
-          "top_label": "Dog", "top_confidence_pct": 99.25, "object_count": 11,
-          "object_counts": {"Dog": 5}, "ocr_line_count": 0, "ocr_preview": "",
-          "face_count": 0, "document_field_count": 0, "document_fields": {},
-          "document_table_count": 0, "elapsed_seconds": 0.001},
-        "insights": ["Top label: Dog (99.2%)"]
-      }],
-      "batch": {"report_count": 4, "feature_coverage": {"classification": 1, "detection": 1},
-        "top_labels": {"Dog": 1}, "object_counts": {"Dog": 5}, "total_faces": 1,
-        "total_ocr_lines": 2, "total_document_fields": 2, "reports": []},
-      "comparisons": [{"slug": "dog-vs-sign", "title": "Animal vs sign", "summary": {}}],
-      "workflows": {
-        "receipt": {"field_count": 2, "fields": {"Invoice Number": "INV-1001"}, "table_count": 1, "page_count": 1},
-        "shelf": {"object_count": 11, "objects": {"Dog": 5}},
-        "inspection": {"classification": ["Dog"], "detection": {"Dog": 5}, "text": ""},
-        "archive_search": {"query": "INV-1001", "match_count": 1,
-          "matches": [{"image": "invoice_demo.png", "page_count": 1, "field_count": 2}]}
-      },
-      "commands": {"showcase": "oci-vision showcase --demo"},
-      "headlines": ["4 curated demo assets cover 5 vision feature(s)."]
-    }`
-
-	showcase, err := Decode[Showcase]([]byte(showcaseJSON))
-	if err != nil {
-		t.Fatalf("Decode: %v", err)
+	showcase := load[Showcase](t, "showcase.json")
+	if len(showcase.Gallery) != 5 {
+		t.Fatalf("gallery = %d images, want 5", len(showcase.Gallery))
 	}
-	if showcase.AssetCount != 4 || showcase.WorkflowCount != 4 || showcase.ComparisonCount != 2 {
-		t.Errorf("counts = %d/%d/%d", showcase.AssetCount, showcase.WorkflowCount, showcase.ComparisonCount)
+	dogs := showcase.Gallery[0]
+	if dogs.Provenance.Kind != "recorded" || showcase.Gallery[1].Provenance.Kind != "stand-in" {
+		t.Error("provenance was lost")
 	}
-	if len(showcase.Gallery) != 1 || showcase.Gallery[0].Summary.TopLabel != "Dog" {
-		t.Errorf("gallery = %+v", showcase.Gallery)
+	score := dogs.Evaluation
+	if score == nil || score.TruePositives != 8 || score.FalsePositives != 2 || score.FalseNegatives != 9 {
+		t.Fatalf("evaluation = %+v, want 8 right, 2 wrong, 9 missed", score)
 	}
-	if showcase.Batch.ReportCount != 4 || showcase.Batch.TotalOCRLines != 2 {
-		t.Errorf("batch = %+v", showcase.Batch)
+	if len(score.Confusions) != 2 || score.Confusions[0].Predicted != "Bull" || score.Confusions[0].Actual != "Dog" {
+		t.Errorf("confusions = %+v", score.Confusions)
 	}
-	if len(showcase.Headlines) != 1 {
-		t.Errorf("headlines = %v", showcase.Headlines)
+	if showcase.Gallery[1].Evaluation != nil {
+		t.Error("an image without hand labels must have no evaluation")
 	}
-	// Each workflow has its own shape and must land in its own field.
-	if showcase.Workflows.Receipt.Fields["Invoice Number"] != "INV-1001" {
-		t.Errorf("receipt = %+v", showcase.Workflows.Receipt)
-	}
-	if showcase.Workflows.Shelf.Objects["Dog"] != 5 {
-		t.Errorf("shelf = %+v", showcase.Workflows.Shelf)
-	}
-	if len(showcase.Workflows.ArchiveSearch.Matches) != 1 {
-		t.Errorf("archive search = %+v", showcase.Workflows.ArchiveSearch)
+	if len(showcase.Workflows.Receipt.Checks) != 5 || len(showcase.Comparison.TableChanges) != 2 {
+		t.Error("the receipt or the comparison was lost")
 	}
 }
 
-func TestDecodeWorkflowShapes(t *testing.T) {
-	receipt, err := Decode[ReceiptWorkflow]([]byte(
-		`{"field_count":2,"fields":{"Invoice Number":"INV-1001"},"table_count":1,"page_count":1}`))
-	if err != nil {
-		t.Fatalf("receipt: %v", err)
+func TestDecodeWorkflows(t *testing.T) {
+	receipt := load[Receipt](t, "workflow_receipt.json")
+	if receipt.Reconciled == nil || *receipt.Reconciled {
+		t.Errorf("reconciled = %v, want false", receipt.Reconciled)
 	}
-	if receipt.Fields["Invoice Number"] != "INV-1001" {
-		t.Errorf("receipt fields = %+v", receipt.Fields)
+	if failed := receipt.Checks[3]; failed.OK || failed.Field != "Subtotal" || failed.Computed != "1,314.00" {
+		t.Errorf("subtotal check = %+v", failed)
+	}
+	if receipt.Checks[0].Field != "" {
+		t.Errorf("a null check field decoded as %q", receipt.Checks[0].Field)
+	}
+	equal(t, "line item columns", keys(receipt.LineItems[0]), []string{"Description", "Qty", "Unit price", "Amount"})
+
+	unchecked, err := Decode[Receipt]([]byte(`{"fields": {}, "checks": [], "reconciled": null}`))
+	if err != nil || unchecked.Reconciled != nil {
+		t.Errorf("reconciled = %v (%v), want nil for nothing to check", unchecked.Reconciled, err)
 	}
 
-	archive, err := Decode[ArchiveSearchWorkflow]([]byte(
-		`{"query":"INV-1001","match_count":1,"matches":[{"image":"invoice_demo.png","page_count":1,"field_count":2}]}`))
-	if err != nil {
-		t.Fatalf("archive-search: %v", err)
+	shelf := load[Shelf](t, "workflow_shelf.json")
+	if lowest, ok := shelf.LowestConfidence.Get("Tree"); !ok || lowest != 0.7896 {
+		t.Errorf("lowest tree confidence = %v", lowest)
 	}
-	if archive.MatchCount != 1 || archive.Matches[0].Image != "invoice_demo.png" {
-		t.Errorf("archive = %+v", archive)
+	if len(shelf.Review) != 4 {
+		t.Errorf("review = %q", shelf.Review)
+	}
+
+	archive := load[ArchiveSearch](t, "workflow_archive_search.json")
+	if len(archive.Matches) != 2 || archive.Matches[0].Hits[0] != "Invoice Number: INV-1001" {
+		t.Errorf("matches = %+v", archive.Matches)
 	}
 }
 
-// TestDecodeReportsTheOffendingValue keeps a schema drift visible instead of
-// returning a zero value the UI would render as blank.
-func TestDecodeReportsTheOffendingValue(t *testing.T) {
-	_, err := Decode[Analysis]([]byte(`{"image_path": 42}`))
-	if err == nil {
-		t.Fatal("a wrong-typed field must be reported")
+// Class colours follow first appearance, so the order in the JSON has to survive.
+func TestOrderedKeepsKeyOrder(t *testing.T) {
+	want := []string{"Dog", "Bull", "Car", "Bear", "Van", "Tree"}
+	equal(t, "shelf objects", keys(load[Shelf](t, "workflow_shelf.json").Objects), want)
+	equal(t, "comparison objects", keys(load[Comparison](t, "comparison_dogs_board.json").Left.ObjectCounts), want)
+}
+
+func TestDecodeRejectsTheWrongShape(t *testing.T) {
+	if _, err := Decode[Analysis]([]byte(`{"image_path": 42}`)); err == nil {
+		t.Error("a wrong-typed field must be reported")
+	}
+	if _, err := Decode[Shelf]([]byte(`{"objects": ["Dog"]}`)); err == nil {
+		t.Error("an array where an object belongs must be reported")
+	}
+	if _, err := Decode[Shelf]([]byte(`{"objects": {"Dog": "five"}}`)); err == nil {
+		t.Error("a wrong-typed count must be reported")
+	}
+}
+
+func TestPositionMatchesTheReviewFlags(t *testing.T) {
+	objects := load[Analysis](t, "analysis_street_dogs.json").Detection.Objects
+	// The CLI's own flags read "Van 82.5%, right" and "Tree 79.0%, top right".
+	for _, object := range objects {
+		want := map[string]string{"Van": "right", "Tree": "top right"}[object.Name]
+		if got := object.BoundingPolygon.Position(); want != "" && got != want {
+			t.Errorf("%s is at %q, want %q", object.Name, got, want)
+		}
+	}
+}
+
+func TestBoundsCoverASkewedPolygon(t *testing.T) {
+	polygon := BoundingPolygon{NormalizedVertices: []Vertex{{0.25, 0.25}, {0.75, 0.125}, {0.875, 0.5}, {0.375, 0.625}}}
+	if x, y, w, h := polygon.Bounds(); x != 0.25 || y != 0.125 || w != 0.625 || h != 0.5 {
+		t.Errorf("Bounds = %v %v %v %v", x, y, w, h)
 	}
 }

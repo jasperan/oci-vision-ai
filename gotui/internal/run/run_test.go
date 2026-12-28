@@ -10,8 +10,8 @@ import (
 // silently producing a command the CLI rejects.
 
 func TestAnalyzeBuildsTheDocumentedFlags(t *testing.T) {
-	inv := Analyze("oci-vision", "dog_closeup.jpg", []string{"classification", "detection"}, "", true)
-	want := "oci-vision analyze dog_closeup.jpg --features classification,detection --demo --output-format json"
+	inv := Analyze("oci-vision", "street_dogs.jpg", []string{"classification", "detection"}, "", true)
+	want := "oci-vision analyze street_dogs.jpg --features classification,detection --demo --output-format json"
 	if got := inv.CommandLine(); got != want {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
@@ -21,13 +21,13 @@ func TestAnalyzeBuildsTheDocumentedFlags(t *testing.T) {
 // an absent --features as every feature, so passing an empty list must not send
 // "--features" with nothing after it.
 func TestAnalyzeOmitsFeaturesWhenNoneChosen(t *testing.T) {
-	inv := Analyze("oci-vision", "dog_closeup.jpg", nil, "", true)
+	inv := Analyze("oci-vision", "street_dogs.jpg", nil, "", true)
 	for _, arg := range inv.Argv {
 		if arg == "--features" {
 			t.Fatalf("an empty feature list must not send --features: %v", inv.Argv)
 		}
 	}
-	if inv.CommandLine() != "oci-vision analyze dog_closeup.jpg --demo --output-format json" {
+	if inv.CommandLine() != "oci-vision analyze street_dogs.jpg --demo --output-format json" {
 		t.Fatalf("unexpected argv: %v", inv.Argv)
 	}
 }
@@ -118,7 +118,7 @@ func TestWorkflowArchiveSearchRequiresAQuery(t *testing.T) {
 // TestWorkflowOmitsQueryForOtherKinds keeps the flag from reaching a workflow that
 // does not declare it.
 func TestWorkflowOmitsQueryForOtherKinds(t *testing.T) {
-	inv, err := Workflow("oci-vision", "receipt", "invoice_demo.png", "ignored", true)
+	inv, err := Workflow("oci-vision", "receipt", "invoice_1001.jpg", "ignored", true)
 	if err != nil {
 		t.Fatalf("receipt: %v", err)
 	}
@@ -133,19 +133,29 @@ func TestWorkflowRejectsUnknownKind(t *testing.T) {
 	}
 }
 
-// TestWorkflowCarriesNoOutputFormat pins that the workflow command prints JSON
-// natively, so no --output-format may be added.
-func TestWorkflowCarriesNoOutputFormat(t *testing.T) {
-	inv, err := Workflow("oci-vision", "shelf", "dog_closeup.jpg", "", true)
+// The workflow command prints a Rich table unless it is asked for JSON.
+func TestWorkflowAsksForJSON(t *testing.T) {
+	inv, err := Workflow("oci-vision", "shelf", "street_dogs.jpg", "", true)
 	if err != nil {
 		t.Fatalf("shelf: %v", err)
 	}
-	if strings.Contains(inv.CommandLine(), "--output-format") {
-		t.Fatalf("workflow must not receive --output-format: %v", inv.Argv)
+	if want := "oci-vision workflow shelf street_dogs.jpg --demo --output-format json"; inv.CommandLine() != want {
+		t.Fatalf("argv = %q, want %q", inv.CommandLine(), want)
 	}
 }
 
-func TestParseFeatureList(t *testing.T) {
+func TestCommandLineCanBePasted(t *testing.T) {
+	inv, err := Workflow("oci-vision", "archive-search", "my scan.jpg", "Bob's 02 Apr", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `oci-vision workflow archive-search 'my scan.jpg' --query 'Bob'\''s 02 Apr' --demo --output-format json`
+	if got := inv.CommandLine(); got != want {
+		t.Fatalf("command = %s, want %s", got, want)
+	}
+}
+
+func TestSplitList(t *testing.T) {
 	cases := []struct {
 		in   string
 		want []string
@@ -158,13 +168,13 @@ func TestParseFeatureList(t *testing.T) {
 		{",,", nil},
 	}
 	for _, c := range cases {
-		got := ParseFeatureList(c.in)
+		got := SplitList(c.in)
 		if len(got) != len(c.want) {
-			t.Fatalf("ParseFeatureList(%q) = %v, want %v", c.in, got, c.want)
+			t.Fatalf("SplitList(%q) = %v, want %v", c.in, got, c.want)
 		}
 		for i := range got {
 			if got[i] != c.want[i] {
-				t.Fatalf("ParseFeatureList(%q) = %v, want %v", c.in, got, c.want)
+				t.Fatalf("SplitList(%q) = %v, want %v", c.in, got, c.want)
 			}
 		}
 	}
@@ -179,17 +189,13 @@ func TestValidateFeatureNames(t *testing.T) {
 	}
 }
 
-// TestSortedKeysIsStable is what keeps a rendered table from shuffling between
-// redraws.
-func TestSortedKeysIsStable(t *testing.T) {
-	counts := map[string]int{"Dog": 5, "Bull": 1, "Car": 2}
-	for i := 0; i < 12; i++ {
-		got := SortedKeys(counts)
-		want := []string{"Bull", "Car", "Dog"}
-		for j := range want {
-			if got[j] != want[j] {
-				t.Fatalf("iteration %d: SortedKeys = %v, want %v", i, got, want)
-			}
+func TestDocumentTypeIsSentOnlyWhenItDiffers(t *testing.T) {
+	base := Analyze("oci-vision", "a.jpg", nil, "", false)
+	for name, want := range map[string]string{
+		"": base.CommandLine(), "invoice": base.CommandLine(), "passport": base.CommandLine() + " --document-type passport",
+	} {
+		if got := base.WithDocumentType(name).CommandLine(); got != want {
+			t.Errorf("document type %q: %q, want %q", name, got, want)
 		}
 	}
 }

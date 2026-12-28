@@ -24,8 +24,10 @@ func writeManifest(t *testing.T, body string) string {
 
 const manifestBody = `{
   "images": [
-    {"id": "dog_closeup", "filename": "dog_closeup.jpg", "description": "A white dog", "features": ["classification", "detection"]},
-    {"id": "sign_board", "filename": "sign_board.png", "description": "", "features": ["text"]}
+    {"id": "street_dogs", "filename": "street_dogs.jpg", "title": "Street dogs", "features": ["classification", "detection"],
+     "provenance": {"kind": "recorded", "source": "OCI Vision"}},
+    {"id": "departures_board", "filename": "departures_board.jpg", "title": "Departures board", "features": ["text"],
+     "provenance": {"kind": "stand-in", "source": "Rendered layout"}}
   ]
 }`
 
@@ -39,28 +41,36 @@ func TestLoadReadsTheReposOwnManifest(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("entries = %d, want 2", len(entries))
 	}
-	if entries[0].Filename != "dog_closeup.jpg" {
-		t.Errorf("first entry = %+v", entries[0])
+	dogs, board := entries[0], entries[1]
+	if dogs.Filename != "street_dogs.jpg" || dogs.Title != "Street dogs" {
+		t.Errorf("first entry = %+v", dogs)
 	}
-	if entries[0].Features[0] != "classification" {
-		t.Errorf("features = %v", entries[0].Features)
+	if !dogs.Has("detection") || !dogs.Has("text", "classification") || dogs.Has("document") {
+		t.Errorf("features = %v", dogs.Features)
+	}
+	// Only a recorded response may be presented as OCI output.
+	if got := dogs.Provenance.Note(); got != "recorded OCI response" {
+		t.Errorf("recorded note = %q", got)
+	}
+	if got := board.Provenance.Note(); !strings.Contains(got, "not an OCI response") {
+		t.Errorf("stand-in note = %q", got)
 	}
 }
 
-// TestLabelAlwaysNamesTheFile is what makes the picker usable: the value sent to
-// the CLI is the filename, and the row must show that same name.
-func TestLabelAlwaysNamesTheFile(t *testing.T) {
-	withDescription := Entry{Filename: "dog_closeup.jpg", Description: "A white dog"}
-	if got := withDescription.Label(); got == "dog_closeup.jpg" {
-		t.Errorf("Label() = %q, the description should be included", got)
+func TestFindResolvesNamesTheWayDemoModeDoes(t *testing.T) {
+	entries, err := Load(writeManifest(t, manifestBody))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(withDescription.Label(), "dog_closeup.jpg") {
-		t.Errorf("Label() = %q, must contain the filename the CLI receives", withDescription.Label())
+	for _, image := range []string{"street_dogs.jpg", "street_dogs", " street_dogs.jpg ", "/some/where/street_dogs.jpg"} {
+		if entry, ok := Find(entries, image); !ok || entry.ID != "street_dogs" {
+			t.Errorf("Find(%q) = %+v, %v", image, entry, ok)
+		}
 	}
-
-	withoutDescription := Entry{Filename: "sign_board.png"}
-	if got := withoutDescription.Label(); got != "sign_board.png" {
-		t.Errorf("Label() = %q, want just the filename", got)
+	for _, image := range []string{"", "/tmp/photo.jpg"} {
+		if entry, ok := Find(entries, image); ok {
+			t.Errorf("Find(%q) = %+v, want nothing", image, entry)
+		}
 	}
 }
 
@@ -86,17 +96,10 @@ func TestFindProjectRootWalksUpFromAWorkingDirectory(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	previous, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	if err := os.Chdir(nested); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previous) })
-
-	if got := FindProjectRoot(); got == "" {
-		t.Fatal("FindProjectRoot found nothing from a nested directory")
+	t.Chdir(nested)
+	found, _ := filepath.EvalSymlinks(FindProjectRoot())
+	if want, _ := filepath.EvalSymlinks(root); found != want {
+		t.Fatalf("FindProjectRoot = %q, want %q", found, want)
 	}
 }
 
