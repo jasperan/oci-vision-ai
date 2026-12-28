@@ -1,0 +1,266 @@
+{
+ "note": "Labelled by hand: every animal at least 75 px on its shorter side, so not the herd at the water. The antelopes are springbok, labelled Deer because that is the closest class in the response. Trees were not labelled.",
+ "evaluated_classes": [
+  "Bird",
+  "Camel",
+  "Deer",
+  "Elephant",
+  "Giraffe",
+  "Horse"
+ ],
+ "objects": [
+  {
+   "name": "Elephant",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.75928,
+      "y": 0.5158
+     },
+     {
+      "x": 0.85547,
+      "y": 0.5158
+     },
+     {
+      "x": 0.85547,
+      "y": 0.6025
+     },
+     {
+      "x": 0.75928,
+      "y": 0.6025
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.07666,
+      "y": 0.69361
+     },
+     {
+      "x": 0.12891,
+      "y": 0.69361
+     },
+     {
+      "x": 0.12891,
+      "y": 0.77443
+     },
+     {
+      "x": 0.07666,
+      "y": 0.77443
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.26562,
+      "y": 0.72741
+     },
+     {
+      "x": 0.34033,
+      "y": 0.72741
+     },
+     {
+      "x": 0.34033,
+      "y": 0.82733
+     },
+     {
+      "x": 0.26562,
+      "y": 0.82733
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.50391,
+      "y": 0.67818
+     },
+     {
+      "x": 0.55615,
+      "y": 0.67818
+     },
+     {
+      "x": 0.55615,
+      "y": 0.74798
+     },
+     {
+      "x": 0.50391,
+      "y": 0.74798
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.54199,
+      "y": 0.69655
+     },
+     {
+      "x": 0.62207,
+      "y": 0.69655
+     },
+     {
+      "x": 0.62207,
+      "y": 0.81778
+     },
+     {
+      "x": 0.54199,
+      "y": 0.81778
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.5874,
+      "y": 0.6723
+     },
+     {
+      "x": 0.66162,
+      "y": 0.6723
+     },
+     {
+      "x": 0.66162,
+      "y": 0.7759
+     },
+     {
+      "x": 0.5874,
+      "y": 0.7759
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.60156,
+      "y": 0.75753
+     },
+     {
+      "x": 0.64014,
+      "y": 0.75753
+     },
+     {
+      "x": 0.64014,
+      "y": 0.87656
+     },
+     {
+      "x": 0.60156,
+      "y": 0.87656
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.68115,
+      "y": 0.77443
+     },
+     {
+      "x": 0.72803,
+      "y": 0.77443
+     },
+     {
+      "x": 0.72803,
+      "y": 0.87068
+     },
+     {
+      "x": 0.68115,
+      "y": 0.87068
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.74561,
+      "y": 0.7568
+     },
+     {
+      "x": 0.84033,
+      "y": 0.7568
+     },
+     {
+      "x": 0.84033,
+      "y": 0.86334
+     },
+     {
+      "x": 0.74561,
+      "y": 0.86334
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.86133,
+      "y": 0.74357
+     },
+     {
+      "x": 0.93896,
+      "y": 0.74357
+     },
+     {
+      "x": 0.93896,
+      "y": 0.84644
+     },
+     {
+      "x": 0.86133,
+      "y": 0.84644
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.69336,
+      "y": 0.83101
+     },
+     {
+      "x": 0.8501,
+      "y": 0.83101
+     },
+     {
+      "x": 0.8501,
+      "y": 0.99339
+     },
+     {
+      "x": 0.69336,
+      "y": 0.99339
+     }
+    ]
+   }
+  }
+ ]
+}

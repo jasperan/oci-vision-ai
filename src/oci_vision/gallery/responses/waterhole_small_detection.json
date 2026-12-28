@@ -1,0 +1,213 @@
+{
+ "image_objects": [
+  {
+   "name": "Deer",
+   "confidence": 0.9232108,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.6937583684921265,
+      "y": 0.8079944252967834
+     },
+     {
+      "x": 0.8469783663749695,
+      "y": 0.8079944252967834
+     },
+     {
+      "x": 0.8469783663749695,
+      "y": 0.9913271069526672
+     },
+     {
+      "x": 0.6937583684921265,
+      "y": 0.9913271069526672
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "confidence": 0.90205204,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.7475814819335938,
+      "y": 0.7517890334129333
+     },
+     {
+      "x": 0.8397529721260071,
+      "y": 0.7517890334129333
+     },
+     {
+      "x": 0.8397529721260071,
+      "y": 0.8500536680221558
+     },
+     {
+      "x": 0.7475814819335938,
+      "y": 0.8500536680221558
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "confidence": 0.88571876,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.8610113859176636,
+      "y": 0.7409420013427734
+     },
+     {
+      "x": 0.9383645057678223,
+      "y": 0.7409420013427734
+     },
+     {
+      "x": 0.9383645057678223,
+      "y": 0.8430676460266113
+     },
+     {
+      "x": 0.8610113859176636,
+      "y": 0.8430676460266113
+     }
+    ]
+   }
+  },
+  {
+   "name": "Horse",
+   "confidence": 0.8524906,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.7611660957336426,
+      "y": 0.5127341151237488
+     },
+     {
+      "x": 0.8532685041427612,
+      "y": 0.5127341151237488
+     },
+     {
+      "x": 0.8532685041427612,
+      "y": 0.6049630045890808
+     },
+     {
+      "x": 0.7611660957336426,
+      "y": 0.6049630045890808
+     }
+    ]
+   }
+  },
+  {
+   "name": "Bird",
+   "confidence": 0.7952388,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.07114957273006439,
+      "y": 0.6909124255180359
+     },
+     {
+      "x": 0.12223710864782333,
+      "y": 0.6909124255180359
+     },
+     {
+      "x": 0.12223710864782333,
+      "y": 0.7700909972190857
+     },
+     {
+      "x": 0.07114957273006439,
+      "y": 0.7700909972190857
+     }
+    ]
+   }
+  },
+  {
+   "name": "Camel",
+   "confidence": 0.7893217,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.7579197287559509,
+      "y": 0.5124433040618896
+     },
+     {
+      "x": 0.8537651300430298,
+      "y": 0.5124433040618896
+     },
+     {
+      "x": 0.8537651300430298,
+      "y": 0.6036069393157959
+     },
+     {
+      "x": 0.7579197287559509,
+      "y": 0.6036069393157959
+     }
+    ]
+   }
+  }
+ ],
+ "labels": null,
+ "ontology_classes": [
+  {
+   "name": "Bird",
+   "parent_names": [
+    "Vertebrate"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Horse",
+   "parent_names": [
+    "Mammal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Camel",
+   "parent_names": [
+    "Mammal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Deer",
+   "parent_names": [
+    "Wildlife",
+    "Mammal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Mammal",
+   "parent_names": [
+    "Vertebrate"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Wildlife",
+   "parent_names": [
+    "Animal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Vertebrate",
+   "parent_names": [
+    "Animal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Animal",
+   "parent_names": [],
+   "synonym_names": []
+  }
+ ],
+ "image_text": null,
+ "detected_faces": null,
+ "image_classification_model_version": null,
+ "object_detection_model_version": "2.0.11",
+ "text_detection_model_version": null,
+ "face_detection_model_version": null,
+ "errors": []
+}

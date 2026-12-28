@@ -22,8 +22,8 @@ def test_snapshot_scores_the_image_that_has_labels():
     snapshot, _ = build_showcase_snapshot(VisionClient(demo=True))
     scores = {item["id"]: item["evaluation"] for item in snapshot["gallery"]}
 
-    assert scores["street_dogs"]["false_negatives"] == 9
-    assert [name for name, score in scores.items() if score] == ["street_dogs"]
+    assert scores["waterhole"]["false_negatives"] == 6
+    assert [name for name, score in scores.items() if score] == ["waterhole"]
     assert snapshot["workflows"]["receipt"]["reconciled"] is False
 
 

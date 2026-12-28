@@ -43,8 +43,7 @@ def _swatch(color: str) -> Text:
 def _provenance(image: str) -> str:
     """Say where a replayed result came from. Every screen that shows demo data must."""
     entry = find_entry(image)
-    recorded = entry is not None and entry["provenance"]["kind"] == "recorded"
-    return "recorded OCI response" if recorded else "stand-in data, not an OCI response"
+    return f"recorded from {entry['provenance']['source']}" if entry else "recorded"
 
 
 def _header(image: str, note: str) -> Text:
@@ -124,6 +123,8 @@ def checks_table(checks: list[dict[str, Any]]) -> Table:
             else Text(f"comes to {check['computed']}, the page says {check['stated']}", style="bold red")
         )
         table.add_row(escape(check["check"]), result)
+        if check["note"]:
+            table.add_row("", Text(check["note"], style="dim"))
     return table
 
 
@@ -176,8 +177,14 @@ def comparison_body(comparison: dict[str, Any]) -> RenderableType:
         table.add_row(
             escape(change["title"]), escape(change["left"] or "absent"), escape(change["right"] or "absent")
         )
+    for change in comparison["object_changes"]:
+        table.add_row(
+            change["where"].capitalize(),
+            escape(change["left"] or "nothing"),
+            escape(change["right"] or "nothing"),
+        )
     for change in comparison["object_deltas"]:
-        if change["delta"]:
+        if change["delta"] and not comparison["object_changes"]:
             table.add_row(f"{escape(change['name'])} count", str(change["left"]), str(change["right"]))
     if "classification" in comparison["shared_features"] and comparison["top_label_change"]["changed"]:
         table.add_row(
@@ -245,8 +252,8 @@ def format_batch(batch: dict[str, Any], *, demo: bool = False) -> None:
         )
 
 
-def _rounded(score: float | None) -> str:
-    return "n/a" if score is None else f"{score:.0%}"
+def _score(score: float | None) -> str:
+    return "n/a" if score is None else percent(score)
 
 
 def format_showcase(snapshot: dict[str, Any]) -> None:
@@ -256,7 +263,7 @@ def format_showcase(snapshot: dict[str, Any]) -> None:
         if scores := item["evaluation"]:
             lines.append(
                 Text(
-                    f"Against ground truth: precision {_rounded(scores['precision'])}, recall {scores['recall']:.0%}"
+                    f"Against ground truth: precision {_score(scores['precision'])}, recall {_score(scores['recall'])}"
                 )
             )
         console.print(_section(item["filename"], _provenance(item["filename"]), Group(*lines)))

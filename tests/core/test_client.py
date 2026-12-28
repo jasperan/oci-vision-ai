@@ -78,14 +78,14 @@ def test_client_demo_mode():
 
 def test_client_demo_classify():
     client = VisionClient(demo=True)
-    result = client.classify("street_dogs.jpg")
+    result = client.classify("waterhole.jpg")
     assert isinstance(result, ClassificationResult)
-    assert result.labels[0].name == "Dog"
+    assert result.labels[0].name == "Springbok"
 
 
 def test_client_demo_detect():
     client = VisionClient(demo=True)
-    result = client.detect_objects("street_dogs.jpg")
+    result = client.detect_objects("waterhole.jpg")
     assert isinstance(result, DetectionResult)
     assert len(result.objects) > 0
 
@@ -94,43 +94,43 @@ def test_demo_replays_every_feature_with_geometry():
     client = VisionClient(demo=True)
 
     text = client.detect_text("departures_board.jpg")
-    assert text.lines[0].text == "Departures"
-    assert [word.text for word in text.lines[8].words] == ["Budapest-Keleti"]
+    assert text.lines[2].text == "6:10 39 JACKSON"
+    assert [word.text for word in text.lines[2].words] == ["6:10", "39", "JACKSON"]
     assert [
         [p.type for p in face.landmarks][:2] for face in client.detect_faces("apollo11_crew.jpg").faces
     ] == [["LEFT_EYE", "RIGHT_EYE"]] * 3
-    document = client.analyze_document("invoice_1001.jpg")
+    document = client.analyze_document("restaurant_bill.jpg")
     assert (document.page_count, document.fields[0].label, document.fields[0].value) == (
         1,
-        "InvoiceId",
-        "INV-1001",
+        "MerchantName",
+        "HOTEL VISHWANAND",
     )
-    assert document.tables[0].body_rows[0] == ["Survey lens, 35 mm", "2", "£340.00", "£680.00"]
+    assert document.tables[0].body_rows[0] == ["VEG BIRYANI", "1 152.38", "152.38"]
     located = [*document.fields, *document.tables, *document.tables[0].cells, *document.lines]
     assert all(len(item.bounding_polygon.normalized_vertices) == 4 for item in located)
 
 
 def test_demo_returns_none_for_a_feature_that_was_not_recorded():
-    assert VisionClient(demo=True).detect_text("street_dogs.jpg") is None
+    assert VisionClient(demo=True).detect_text("waterhole.jpg") is None
 
 
 def test_threshold_and_max_results_limit_detections():
     client = VisionClient(demo=True)
-    assert {o.name for o in client.detect_objects("street_dogs.jpg", threshold=0.95).objects} == {
-        "Dog",
-        "Bull",
+    assert {o.name for o in client.detect_objects("waterhole.jpg", threshold=0.89).objects} == {
+        "Deer",
+        "Camel",
     }
-    assert len(client.detect_objects("street_dogs.jpg", max_results=3).objects) == 3
-    assert len(client.classify("street_dogs.jpg", max_results=2).labels) == 2
+    assert len(client.detect_objects("waterhole.jpg", max_results=3).objects) == 3
+    assert len(client.classify("waterhole.jpg", max_results=2).labels) == 2
 
 
 def test_unknown_features_are_refused():
     with pytest.raises(ValueError, match="Unknown feature: colour"):
-        VisionClient(demo=True).analyze("street_dogs.jpg", features=["detection", "colour"])
+        VisionClient(demo=True).analyze("waterhole.jpg", features=["detection", "colour"])
 
 
 def test_unknown_demo_image_lists_the_bundled_ones():
-    with pytest.raises(FileNotFoundError, match="street_dogs.jpg"):
+    with pytest.raises(FileNotFoundError, match="waterhole.jpg"):
         VisionClient(demo=True).analyze("mystery.png")
 
 
@@ -469,28 +469,28 @@ def test_missing_file_fails_before_credentials_are_needed():
 
 def test_client_demo_analyze():
     client = VisionClient(demo=True)
-    report = client.analyze("street_dogs.jpg")
+    report = client.analyze("waterhole.jpg")
     assert isinstance(report, AnalysisReport)
     assert len(report.available_features) >= 2
 
 
 def test_client_demo_analyze_specific_features():
     client = VisionClient(demo=True)
-    report = client.analyze("street_dogs.jpg", features=["classification"])
+    report = client.analyze("waterhole.jpg", features=["classification"])
     assert report.classification is not None
     assert report.detection is None
 
 
 def test_demo_never_replays_a_response_for_another_image(tmp_path):
     client = VisionClient(demo=True)
-    path = tmp_path / "street_dogs.jpg"
-    shutil.copy(get_gallery_path() / "images" / "street_dogs.jpg", path)
-    assert client.classify(str(path)) == client.classify("street_dogs.jpg") == client.classify("street_dogs")
+    path = tmp_path / "waterhole.jpg"
+    shutil.copy(get_gallery_path() / "images" / "waterhole.jpg", path)
+    assert client.classify(str(path)) == client.classify("waterhole.jpg") == client.classify("waterhole")
 
     Image.new("RGB", (8, 8)).save(path)
     with pytest.raises(ValueError, match="your own file"):
         client.classify(str(path))
-    for elsewhere in ("/some/dir/street_dogs.jpg", "oci://bucket/street_dogs.jpg"):
+    for elsewhere in ("/some/dir/waterhole.jpg", "oci://bucket/waterhole.jpg"):
         with pytest.raises(FileNotFoundError):
             client.classify(elsewhere)
 

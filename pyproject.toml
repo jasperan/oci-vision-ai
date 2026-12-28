@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oci-vision-ai"
-version = "0.3.0"
+version = "0.4.0"
 description = "Inspect OCI Vision responses: what it saw, how sure it was, and where it was wrong"
 readme = "README.md"
 license = "GPL-3.0-only"

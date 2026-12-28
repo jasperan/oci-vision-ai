@@ -35,14 +35,15 @@ def _page_data(html: str) -> dict:
 
 
 def test_html_report_is_one_file_with_nothing_to_fetch(tmp_path):
-    report = VisionClient(demo=True).analyze("invoice_1001.jpg")
+    report = VisionClient(demo=True).analyze("restaurant_bill.jpg")
     html = write_html_report(report, tmp_path / "deep" / "report.html", demo=True).read_text(encoding="utf-8")
 
     assert not re.findall(r'(?:src|href)="(?!data:|#)[^"]*"', html.split('id="data"')[0])
     assert not re.findall(r"url\((?!data:)[^)]*\)", html)
     data = _page_data(html)
     assert data["src"].startswith("data:image/jpeg;base64,")
-    assert data["provenance"]["kind"] == "stand-in"
+    assert data["provenance"]["source"].startswith("OCI Document Understanding")
+    assert data["credit"]["license"] == "CC0"
 
 
 def test_html_report_cannot_be_broken_out_of(tmp_path):
@@ -58,10 +59,11 @@ def test_html_report_cannot_be_broken_out_of(tmp_path):
 
 def test_json_report_keeps_text_readable(tmp_path):
     report = VisionClient(demo=True).analyze("departures_board.jpg")
+    report.text.lines[0].text = "Zürich HB"
     text = write_json_report(report, tmp_path / "r.json").read_text(encoding="utf-8")
 
     assert "Zürich HB" in text
-    assert json.loads(text)["insights"] == ["42 text lines"]
+    assert json.loads(text)["insights"] == ["58 text lines"]
 
 
 def test_overlay_is_saved_at_the_source_size(tmp_path):
@@ -87,8 +89,8 @@ def test_rotated_photos_are_drawn_upright_everywhere(tmp_path):
 
 
 def test_only_a_bare_name_finds_a_bundled_image():
-    assert resolve_source_image_path("street_dogs.jpg").is_file()
-    for other in ("oci://bucket/street_dogs.jpg", "missing/street_dogs.jpg"):
+    assert resolve_source_image_path("waterhole.jpg").is_file()
+    for other in ("oci://bucket/waterhole.jpg", "missing/waterhole.jpg"):
         with pytest.raises(FileNotFoundError):
             resolve_source_image_path(other)
 

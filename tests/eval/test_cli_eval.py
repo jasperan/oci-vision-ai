@@ -55,9 +55,7 @@ def test_cli_eval_detection_json(tmp_path: Path):
 def test_cli_eval_accepts_a_full_report(tmp_path: Path):
     report = tmp_path / "report.json"
     assert (
-        runner.invoke(
-            app, ["analyze", "street_dogs.jpg", "--demo", "-f", "json", "-o", str(report)]
-        ).exit_code
+        runner.invoke(app, ["analyze", "waterhole.jpg", "--demo", "-f", "json", "-o", str(report)]).exit_code
         == 0
     )
 
@@ -73,11 +71,11 @@ def test_cli_eval_accepts_a_full_report(tmp_path: Path):
 def test_cli_eval_demo_needs_no_files():
     result = runner.invoke(app, ["eval", "--demo"])
     assert result.exit_code == 0
-    assert "Dog called Bull at 95.5% confidence" in result.output
+    assert "Elephant called Camel at 89.2% confidence" in result.output
 
 
 def test_cli_eval_html_shows_nested_metrics(tmp_path: Path):
     out = tmp_path / "eval.html"
     assert runner.invoke(app, ["eval", "--demo", "-f", "html", "--html-out", str(out)]).exit_code == 0
     html = out.read_text(encoding="utf-8")
-    assert "<h2>Confusions</h2>" in html and "<td>Bull</td>" in html
+    assert "<h2>Confusions</h2>" in html and "<td>Camel</td>" in html

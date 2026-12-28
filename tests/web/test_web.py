@@ -40,8 +40,8 @@ async def test_landing_page_shows_the_judged_response():
     async with _client() as client:
         response = await client.get("/")
     data = _data(response.text)
-    assert data["name"] == "street_dogs.jpg"
-    assert sum(obj["found_by"] is None for obj in data["truth"]["objects"]) == 9
+    assert data["name"] == "waterhole.jpg"
+    assert sum(obj["found_by"] is None for obj in data["truth"]["objects"]) == 6
 
 
 async def test_pages_need_no_inline_script_and_say_so():
@@ -66,10 +66,10 @@ async def test_every_asset_a_page_names_is_served():
             assert (await client.get(target)).status_code == 200, target
 
 
-async def test_compare_defaults_to_the_two_invoices():
+async def test_compare_defaults_to_the_two_sizes_of_one_photo():
     async with _client() as client:
         data = _data((await client.get("/compare")).text)
-    assert len(data["changes"]) == 3
+    assert len(data["changes"]) == 5
 
 
 @pytest.mark.parametrize("path", ["/?image=nope.png", "/compare?left=nope.png", "/gallery-image/nope.png"])
@@ -91,7 +91,7 @@ async def test_image_names_are_escaped():
 
 async def test_live_pages_never_call_oci_on_load(analysed):
     async with _client(demo=False) as client:
-        for path in ("/", "/?image=street_dogs.jpg", "/compare"):
+        for path in ("/", "/?image=waterhole.jpg", "/compare"):
             response = await client.get(path)
             assert response.status_code == 200
             assert 'id="data"' not in response.text
@@ -99,7 +99,7 @@ async def test_live_pages_never_call_oci_on_load(analysed):
 
 
 @pytest.mark.parametrize(
-    "name", ["/etc/hostname", "oci://bucket/secret.png", "../../etc/hostname", "nope.png", "street_dogs"]
+    "name", ["/etc/hostname", "oci://bucket/secret.png", "../../etc/hostname", "nope.png", "waterhole"]
 )
 async def test_live_api_refuses_anything_but_gallery_images(analysed, name):
     async with _client(demo=False) as client:
@@ -110,11 +110,9 @@ async def test_live_api_refuses_anything_but_gallery_images(analysed, name):
 
 async def test_live_api_analyses_the_bundled_file(analysed):
     async with _client(demo=False) as client:
-        response = await client.post(
-            "/api/analyze", json={"image": "street_dogs.jpg", "features": "ocr,faces"}
-        )
+        response = await client.post("/api/analyze", json={"image": "waterhole.jpg", "features": "ocr,faces"})
     assert response.status_code == 200
-    assert analysed == [(str(get_gallery_path() / "images" / "street_dogs.jpg"), ["text", "faces"])]
+    assert analysed == [(str(get_gallery_path() / "images" / "waterhole.jpg"), ["text", "faces"])]
 
 
 async def test_live_upload_hides_the_temporary_path(analysed):
@@ -176,11 +174,11 @@ async def test_only_known_host_names_are_served(url, status):
 async def test_analyze_returns_the_report_and_the_view():
     async with _client() as client:
         body = (
-            await client.post("/api/analyze", json={"image": "street_dogs.jpg", "features": ["detection"]})
+            await client.post("/api/analyze", json={"image": "waterhole.jpg", "features": ["detection"]})
         ).json()
     assert body["available_features"] == ["detection"]
-    assert body["insights"][0].startswith("11 objects")
-    assert body["view"]["marks"][0]["label"] == "Dog"
+    assert body["insights"][0].startswith("9 objects")
+    assert body["view"]["marks"][0]["label"] == "Deer"
 
 
 @pytest.mark.parametrize(
@@ -188,7 +186,7 @@ async def test_analyze_returns_the_report_and_the_view():
 )
 async def test_bad_features_are_400(features, message):
     async with _client() as client:
-        response = await client.post("/api/analyze", json={"image": "street_dogs.jpg", "features": features})
+        response = await client.post("/api/analyze", json={"image": "waterhole.jpg", "features": features})
     assert response.status_code == 400
     assert message in response.json()["detail"]
 
@@ -199,7 +197,7 @@ async def test_oci_failures_are_502(monkeypatch):
 
     monkeypatch.setattr("oci_vision.core.client.VisionClient.analyze", refuse)
     async with _client() as client:
-        response = await client.post("/api/analyze", json={"image": "street_dogs.jpg"})
+        response = await client.post("/api/analyze", json={"image": "waterhole.jpg"})
     assert (response.status_code, response.json()["detail"]) == (502, "OCI Vision returned 429")
 
 

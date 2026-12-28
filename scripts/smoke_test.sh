@@ -19,8 +19,8 @@ cd "$work"
 cli="$work/venv/bin/oci-vision"
 
 "$cli" --version
-"$cli" analyze street_dogs.jpg --demo --save-overlay overlay.png >/dev/null
-"$cli" analyze street_dogs.jpg --demo -f html -o report.html >/dev/null
+"$cli" analyze waterhole.jpg --demo --save-overlay overlay.png >/dev/null
+"$cli" analyze waterhole.jpg --demo -f html -o report.html >/dev/null
 "$cli" eval --demo -f json > eval.json
 "$cli" cockpit --demo --screenshot cockpit.svg >/dev/null
 "$cli" showcase --demo --output-dir site >/dev/null
@@ -51,7 +51,7 @@ for path in re.findall(r'(?:src|href)="(/[^"]+)"', html):
     assert urllib.request.urlopen(base + path).status == 200, path
 
 scores = json.load(open("eval.json"))
-assert (scores["true_positives"], scores["false_positives"], scores["false_negatives"]) == (8, 2, 9), scores
+assert (scores["true_positives"], scores["false_positives"], scores["false_negatives"]) == (5, 3, 6), scores
 PY
 
 echo "The wheel works on its own."

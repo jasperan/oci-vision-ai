@@ -20,6 +20,7 @@ from markupsafe import Markup
 from oci_vision.core.insights import compare_reports, review_items
 from oci_vision.core.marks import build_marks
 from oci_vision.core.models import FEATURES, AnalysisReport, DetectionTruth, DocumentResult
+from oci_vision.core.recording import describe_source
 from oci_vision.eval.detection import evaluated_indexes, match_detections
 from oci_vision.gallery import find_entry, get_ground_truth
 from oci_vision.workflows.receipts import reconcile
@@ -97,15 +98,13 @@ def build_view(
         "title": entry.get("title", name),
         "description": entry.get("description", ""),
         "src": src,
-        # Share of the width to hide on the left: scan margins and the like.
-        "trim": entry.get("trim", 0),
         "provenance": entry.get("provenance")
         or {
             "kind": "live",
-            "source": "OCI Vision, "
-            + ", ".join(f"{feature} {result.model_version}" for feature, result in results.items()),
+            "source": describe_source({feature: r.model_version for feature, r in results.items()}),
         },
         "command": f"oci-vision analyze {shlex.quote(name)}" + (" --demo" if demo else ""),
+        "credit": entry.get("credit"),
         "elapsed": report.elapsed_seconds,
         "features": report.available_features,
         "labels": [(label.name, label.confidence) for label in report.classification.labels]
@@ -168,8 +167,22 @@ def build_comparison(left: dict[str, Any], right: dict[str, Any]) -> dict[str, A
                 "right_marks": field(right, change["right_index"]),
             }
         )
+
+    def boxes(view: dict[str, Any], indexes: list[int]) -> list[str]:
+        return [m["id"] for m in view["marks"] if m["kind"] == "object" and m["index"] in indexes]
+
+    for change in summary["object_changes"]:
+        changes.append(
+            {
+                "what": change["where"].capitalize(),
+                "left": change["left"],
+                "right": change["right"],
+                "left_marks": boxes(left, change["left_indexes"]),
+                "right_marks": boxes(right, change["right_indexes"]),
+            }
+        )
     for change in summary["object_deltas"]:
-        if change["delta"]:
+        if change["delta"] and not summary["object_changes"]:
             changes.append(
                 {
                     "what": f"{change['name']} count",

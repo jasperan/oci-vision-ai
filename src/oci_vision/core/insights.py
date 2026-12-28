@@ -300,6 +300,56 @@ def _table_changes(left: list[DocumentTable], right: list[DocumentTable]) -> lis
     return changes
 
 
+def _object_changes(left: DetectionResult | None, right: DetectionResult | None) -> list[dict[str, Any]]:
+    """Places whose labels differ, for two images of the same scene.
+
+    Images of different scenes have no places in common, so most objects find no partner there. Then
+    this returns nothing, and only the counts can be compared.
+    """
+    if left is None or right is None:
+        return []
+    boxes = [(0, i, obj) for i, obj in enumerate(left.objects)]
+    boxes += [(1, j, obj) for j, obj in enumerate(right.objects)]
+
+    # Overlapping boxes are one place, whether they come from both images or are two labels on one.
+    places: list[list[tuple[int, int, DetectedObject]]] = []
+    for box in boxes:
+        same = [
+            place
+            for place in places
+            if any(
+                intersection_over_union(box[2].bounding_polygon, o.bounding_polygon) >= 0.5 for *_, o in place
+            )
+        ]
+        places = [place for place in places if place not in same] + [
+            [box, *(b for place in same for b in place)]
+        ]
+    matched = sum(len({image for image, *_ in place}) == 2 for place in places)
+    if 3 * matched < min(len(left.objects), len(right.objects)) or not matched:
+        return []
+
+    def side(detection: DetectionResult, indexes: set[int]) -> str | None:
+        found = sorted((detection.objects[i] for i in indexes), key=lambda o: o.confidence, reverse=True)
+        return ", ".join(f"{o.name} {percent(o.confidence)}" for o in found) or None
+
+    changes = []
+    for place in places:
+        a, b = ({i for image, i, _ in place if image == which} for which in (0, 1))
+        if {left.objects[i].name for i in a} != {right.objects[j].name for j in b}:
+            anchor = left.objects[min(a)] if a else right.objects[min(b)]
+            changes.append(
+                {
+                    "where": anchor.bounding_polygon.position.replace("-", " "),
+                    "left": side(left, a),
+                    "right": side(right, b),
+                    "left_indexes": sorted(a),
+                    "right_indexes": sorted(b),
+                }
+            )
+    # A changed label says more than a box that came or went.
+    return sorted(changes, key=lambda c: c["left"] is None or c["right"] is None)
+
+
 def compare_reports(left: AnalysisReport, right: AnalysisReport) -> dict[str, Any]:
     left_summary = summarize_report(left)
     right_summary = summarize_report(right)
@@ -344,6 +394,7 @@ def compare_reports(left: AnalysisReport, right: AnalysisReport) -> dict[str, An
         },
         "object_count_delta": right_summary["object_count"] - left_summary["object_count"],
         "object_deltas": object_deltas,
+        "object_changes": _object_changes(left.detection, right.detection),
         "ocr_similarity": ocr_similarity,
         "ocr_line_delta": right_summary["ocr_line_count"] - left_summary["ocr_line_count"],
         "face_count_delta": right_summary["face_count"] - left_summary["face_count"],

@@ -74,7 +74,6 @@
       this.svg = h("svg:svg", { "aria-hidden": "true" });
       this.captions = h("div", { class: "captions", "aria-hidden": "true" });
       this.img = h("img", { alt: view.description || view.title, draggable: "false" });
-      if (view.trim) this.img.style.clipPath = `inset(0 0 0 ${view.trim * 100}%)`;
       const zoomBy = (factor) => () => this.zoomAt(factor, this.el.clientWidth / 2, this.el.clientHeight / 2);
       this.el = h("div", { class: "stage", tabindex: 0, role: "group", "aria-label": `${view.title}. Plus and minus zoom, arrow keys pan.` }, this.img, this.svg, this.captions,
         h("div", { class: "zoom" },
@@ -276,11 +275,15 @@
     }
   }
 
-  /** "Stand-in data" must be impossible to miss wherever such data is drawn. */
+  /** Who took the photo and under which licence. */
+  function credit(photo) {
+    return photo && h("p", { class: "credit" }, "Photo: ", h("a", { href: photo.url }, photo.author), ", ",
+      photo.license_url ? h("a", { href: photo.license_url }, photo.license) : photo.license,
+      photo.changes ? `, ${photo.changes}` : "", ".");
+  }
+
   function provenance({ kind, source }, elapsed) {
-    const text = kind === "stand-in" ? `Stand-in data, not an OCI response. ${source}.`
-      : kind === "recorded" ? `Recorded response. ${source}.` : `${source}. Took ${elapsed.toFixed(2)} s.`;
-    return h("p", { class: kind === "stand-in" ? "standin" : null }, text);
+    return h("p", {}, kind === "recorded" ? `Recorded response. ${source}.` : `${source}. Took ${elapsed.toFixed(2)} s.`);
   }
 
   const VERDICT = { right: "var(--right)", wrong: "var(--wrong)" };
@@ -356,7 +359,7 @@
 
     highlight(reveal) {
       const active = this.active;
-      const same = (ids) => ids.length === active.length && ids.every((id) => active.includes(id));
+      const same = (ids) => ids.length > 0 && ids.length === active.length && ids.every((id) => active.includes(id));
       for (const { ids, node } of this.links) node.classList.toggle("on", same(ids));
       if (reveal) this.links.find(({ ids }) => same(ids))?.node.scrollIntoView({ block: "nearest" });
       this.stage.draw();
@@ -393,7 +396,7 @@
 
       add(h("section", { class: "about" },
         h("h1", {}, view.title), view.description ? h("p", {}, view.description) : null,
-        provenance(view.provenance, view.elapsed)));
+        provenance(view.provenance, view.elapsed), credit(view.credit)));
 
       if (view.errors.length) add(h("section", {}, h("h2", {}, "OCI reported errors"), h("ul", { class: "flags" }, view.errors.map((e) => h("li", {}, e)))));
       if (view.notices.length) add(h("section", {}, view.notices.map((notice) => h("p", {}, notice))));
@@ -495,8 +498,9 @@
       }));
       this.missedRows.forEach(({ node }) => node.classList.add("missed"));
       this.objectCount = h("span");
+      this.truthNote = h("p", { class: "note" }, this.view.truth?.note || "");
       return h("section", {}, h("h2", {}, "Objects", this.objectCount),
-        list([...this.objectRows, ...this.missedRows].map((r) => r.node)));
+        list([...this.objectRows, ...this.missedRows].map((r) => r.node)), this.truthNote);
     }
 
     buildTable(table, index) {
@@ -518,7 +522,8 @@
       const row = (check) => h("li", {}, this.link(check.marks, h("button", { type: "button", class: "check" },
         h("span", {}, check.check),
         check.ok ? h("span", { class: "ok" }, check.stated)
-          : h("span", { class: "bad" }, `Comes to ${check.computed}. The page says ${check.stated}.`))));
+          : h("span", { class: "bad" }, `Comes to ${check.computed}. The page says ${check.stated}.`),
+        check.note ? h("small", {}, check.note) : null)));
       return h("section", {},
         h("h2", {}, "Arithmetic", h("span", {}, failed ? `${failed} of ${checks.length} wrong` : "Adds up")),
         h("ul", { class: "rows" }, [...checks].sort((a, b) => a.ok - b.ok).map(row)));
@@ -579,9 +584,10 @@
         node.firstChild.style.setProperty("--c", this.colorOf(mark));
         node.querySelector("small").textContent = !this.judging ? mark.detail
           : mark.verdict === "right" ? "Correct"
-          : wrong ? (mark.actual ? `It is a ${mark.actual.toLowerCase()}` : "Nothing there") : "Not labelled, so not scored";
+          : wrong ? (mark.actual ? `Labelled ${mark.actual.toLowerCase()}` : "Nothing there") : "Not labelled, so not scored";
       }
       for (const { object, node } of this.missedRows) node.hidden = !this.judging || !this.isMissed(object);
+      this.truthNote.hidden = !this.judging || !this.view.truth.note;
     }
 
     updateScores() {
@@ -595,8 +601,8 @@
       const cell = (name, value) => h("div", {}, h("dt", {}, name), h("dd", {}, value));
       this.scoreboard.replaceChildren(
         h("dl", { class: "scores" },
-          cell("Precision", precision === null ? "n/a" : `${Math.round(precision * 100)}%`),
-          cell("Recall", `${Math.round(recall * 100)}%`), cell("F1", f1.toFixed(2))),
+          cell("Precision", precision === null ? "n/a" : percent(precision)),
+          cell("Recall", percent(recall)), cell("F1", f1.toFixed(2))),
         h("p", { class: "tally" }, `${right} right, ${wrong} wrong, ${total - right} missed of ${total} labelled objects`));
     }
   }
@@ -615,14 +621,14 @@
         on: changed.get(item.id) === active, dim: active !== null && changed.get(item.id) !== active,
       });
       const pane = h("section", { class: "pane" },
-        h("header", {}, h("h2", {}, data[side].title), provenance(data[side].provenance, data[side].elapsed)), stage.el);
+        h("header", {}, h("h2", {}, data[side].title), provenance(data[side].provenance, data[side].elapsed), credit(data[side].credit)), stage.el);
       return { stage, pane, side, marks: data[side].marks };
     });
     const show = (change) => stages.forEach(({ stage, side }) => stage.goTo(change[`${side}_marks`]));
     const rows = data.changes.map((change, i) => h("tr", {
       onpointerenter: () => focus(i), onpointerleave: () => focus(null), onclick: () => show(change),
     }, h("td", {}, h("button", { type: "button", title: "Zoom both images to this difference", onfocus: () => focus(i), onblur: () => focus(null) }, change.what)),
-    h("td", {}, String(change.left ?? "absent")), h("td", {}, String(change.right ?? "absent"))));
+    h("td", {}, String(change.left ?? "nothing")), h("td", {}, String(change.right ?? "nothing"))));
     function focus(index) {
       if (index === active) return;
       active = index;
@@ -640,7 +646,7 @@
         rows.length ? h("table", {},
           h("thead", {}, h("tr", {}, ["What", data.left.title, data.right.title].map((text) => h("th", { scope: "col" }, text)))),
           h("tbody", {}, rows)) : null)));
-    stages.forEach(({ stage, marks }) => stage.setItems(marks.map((mark) => ({ ...mark, caption: "" }))));
+    stages.forEach(({ stage, marks }) => stage.setItems(marks.map((mark) => ({ ...mark, caption: mark.kind === "object" ? mark.caption : "" }))));
   }
 
   /** Live mode: nothing is sent to OCI until someone chooses an image. */

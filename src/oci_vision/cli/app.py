@@ -14,6 +14,7 @@ import typer
 from PIL import Image as Pillow
 from pydantic import BaseModel, ValidationError
 from rich.markup import escape
+from rich.padding import Padding
 
 from oci_vision import __version__
 from oci_vision.cli import formatters
@@ -458,7 +459,7 @@ def eval_results(
     ] = None,
     truth_json: Annotated[Optional[Path], typer.Argument(help="Ground truth", show_default=False)] = None,
     demo: Annotated[
-        bool, typer.Option("--demo", help="Score the recorded street_dogs response against its hand labels")
+        bool, typer.Option("--demo", help="Score the recorded waterhole response against its hand labels")
     ] = False,
     iou_threshold: Annotated[
         float, typer.Option("--iou-threshold", min=0, max=1, help="Overlap needed to count as found")
@@ -474,8 +475,8 @@ def eval_results(
     if demo:
         if kind != "detection" or prediction_json:
             raise typer.BadParameter("--demo scores the bundled detection example and takes no files.")
-        prediction: Any = VisionClient(demo=True).detect_objects("street_dogs.jpg")
-        truth: Any = load_truth("street_dogs.jpg")
+        prediction: Any = VisionClient(demo=True).detect_objects("waterhole.jpg")
+        truth: Any = load_truth("waterhole.jpg")
     elif prediction_json and truth_json:
         prediction, truth = _load_result(kind, prediction_json), _load_result(kind, truth_json)
     else:
@@ -585,10 +586,12 @@ def gallery() -> None:
     """List the images bundled for --demo."""
     console.print()
     for entry in load_manifest()["images"]:
-        note = "recorded OCI response" if entry["provenance"]["kind"] == "recorded" else "stand-in data"
-        console.print(f"[bold]{entry['filename']}[/bold]  [dim]{', '.join(entry['features'])}; {note}[/dim]")
-        console.print(f"  {escape(entry['description'])}")
-    console.print("\n[dim]Try:[/dim] oci-vision analyze street_dogs.jpg --demo\n")
+        console.print(f"[bold]{entry['filename']}[/bold]  [dim]{', '.join(entry['features'])}[/dim]")
+        console.print(Padding(escape(entry["description"]), (0, 0, 0, 2)))
+        if photo := entry.get("credit"):
+            credit = f"Photo: {photo['author']}, {photo['license']}, {photo['changes']}."
+            console.print(f"  {escape(credit)}", style=f"dim link {photo['url']}")
+    console.print("\n[dim]Try:[/dim] oci-vision analyze waterhole.jpg --demo\n")
 
 
 @app.command(rich_help_panel="Look")
@@ -623,7 +626,7 @@ def config(
 ) -> None:
     """Check that OCI credentials are ready for live mode."""
     if demo:
-        console.print("Demo mode needs no credentials. Try: oci-vision analyze street_dogs.jpg --demo")
+        console.print("Demo mode needs no credentials. Try: oci-vision analyze waterhole.jpg --demo")
         return
     settings = _run(lambda: load_oci_config(profile))
     console.print(
@@ -647,6 +650,7 @@ def record_demo(
         Optional[Path],
         typer.Option("--gallery-root", help="Write to this gallery instead of the bundled one"),
     ] = None,
+    document_type: DocumentType = "invoice",
 ) -> None:
     """Record a real OCI response so --demo can replay it."""
     if feature not in FEATURES:
@@ -659,7 +663,9 @@ def record_demo(
         payload = _run(lambda: json.loads(response_json.read_text(encoding="utf-8")))
     else:
         _check_target((gallery_root or get_gallery_path()) / "manifest.json")
-        payload = _run(lambda: VisionClient().raw(str(image), [feature]))[feature]
+        payload = _run(lambda: VisionClient().raw(str(image), [feature], document_type=document_type))[
+            feature
+        ]
     try:
         entry = record_fixture(
             image_path=image,

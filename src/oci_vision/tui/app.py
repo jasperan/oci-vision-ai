@@ -298,10 +298,10 @@ class VisionCockpitApp(App[None]):
         entry = find_entry(report.image_path) if self.config.demo else None
         if entry is None:
             source = f"Live response in {report.elapsed_seconds:.2f} s."
-        elif entry["provenance"]["kind"] == "recorded":
-            source = "Recorded OCI response."
         else:
-            source = "Stand-in data, not an OCI response."
+            source = "Recorded OCI response."
+            if credit := entry.get("credit"):
+                source += f" Photo: {credit['author']}, {credit['license']}."
         hidden = f" Hiding detections below {self.threshold:.0%}." if self.threshold else ""
         self.say(source + hidden)
 

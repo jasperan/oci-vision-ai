@@ -7,14 +7,14 @@ from oci_vision.oracle.store import OracleVisionStore
 
 
 @pytest.mark.oracle
-def test_search_returns_invoice_match(oracle_connection):
+def test_search_returns_the_matching_run(oracle_connection):
     client = VisionClient(demo=True)
-    report = client.analyze("invoice_1001.jpg", features=["document"])
+    report = client.analyze("restaurant_bill.jpg", features=["document"])
     store = OracleVisionStore(oracle_connection)
     run_id = store.store_report(report)
 
-    results = store.search("INV-1001", limit=3)
+    results = store.search("MISAL PAV", limit=3)
 
     assert results
     assert results[0]["run_id"] == run_id
-    assert "INV-1001" in results[0]["chunk_text"]
+    assert "MISAL PAV" in results[0]["chunk_text"]

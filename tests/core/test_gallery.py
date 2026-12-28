@@ -33,8 +33,15 @@ def test_gallery_responses_exist():
             assert resp_path.exists(), f"Missing cached response: {entry['id']}_{feature}.json"
 
 
+def test_every_photo_credits_its_author_and_states_its_licence():
+    for entry in load_manifest()["images"]:
+        credit = entry["credit"]
+        assert credit["author"] and credit["license"] and credit["url"].startswith("https://")
+        assert credit["license"] == "public domain" or credit["license_url"].startswith("https://")
+
+
 def test_get_cached_response():
-    resp = get_cached_response("street_dogs", "classification")
+    resp = get_cached_response("waterhole", "classification")
     assert resp is not None
     assert "labels" in resp
 

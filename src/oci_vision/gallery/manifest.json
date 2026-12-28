@@ -1,73 +1,106 @@
 {
   "images": [
     {
-      "id": "street_dogs",
-      "filename": "street_dogs.jpg",
-      "title": "Street dogs",
-      "description": "A pack of dogs running past parked cars. One comes back as a bull, another as a bear.",
+      "id": "waterhole",
+      "title": "Waterhole",
+      "description": "Springbok, oryx and an elephant at Okaukuejo in Etosha, Namibia. The response calls the elephant a camel.",
       "features": [
         "classification",
         "detection"
       ],
-      "trim": 0.012,
-      "ground_truth": [
-        "detection"
-      ],
+      "filename": "waterhole.jpg",
       "provenance": {
         "kind": "recorded",
-        "source": "OCI Vision, classification 1.5.97 and detection 1.3.557"
+        "source": "OCI Vision, classification 2.2.15, detection 2.0.11"
+      },
+      "credit": {
+        "author": "Pavel Špindler",
+        "url": "https://commons.wikimedia.org/wiki/File:Napajedlo_v_Okaukuejo,_Etosha_-_Namibie_-_panoramio.jpg",
+        "license": "CC BY 3.0",
+        "license_url": "https://creativecommons.org/licenses/by/3.0/",
+        "changes": "resized"
+      },
+      "ground_truth": [
+        "detection"
+      ]
+    },
+    {
+      "id": "waterhole_small",
+      "title": "Waterhole, 512 px",
+      "description": "The same photo at a quarter of the width. Now the elephant is a horse and a camel.",
+      "features": [
+        "detection"
+      ],
+      "filename": "waterhole_small.jpg",
+      "provenance": {
+        "kind": "recorded",
+        "source": "OCI Vision, detection 2.0.11"
+      },
+      "credit": {
+        "author": "Pavel Špindler",
+        "url": "https://commons.wikimedia.org/wiki/File:Napajedlo_v_Okaukuejo,_Etosha_-_Namibie_-_panoramio.jpg",
+        "license": "CC BY 3.0",
+        "license_url": "https://creativecommons.org/licenses/by/3.0/",
+        "changes": "resized"
       }
     },
     {
       "id": "departures_board",
-      "filename": "departures_board.jpg",
       "title": "Departures board",
-      "description": "A station board shot at an angle, with 42 text lines on skewed quads.",
+      "description": "The split-flap board at the TWA Flight Center in New York, photographed at an angle. One row was mid-flip.",
       "features": [
         "text"
       ],
+      "filename": "departures_board.jpg",
       "provenance": {
-        "kind": "stand-in",
-        "source": "Rendered layout; text and polygons are exact, confidences come from RapidOCR"
+        "kind": "recorded",
+        "source": "OCI Vision, text 1.6.259"
+      },
+      "credit": {
+        "author": "Warren LeMay",
+        "url": "https://commons.wikimedia.org/wiki/File:Departures_Board,_TWA_Flight_Center,_John_F._Kennedy_International_Airport,_Jamaica,_Queens,_New_York_City,_NY_(48589192556).jpg",
+        "license": "CC0",
+        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "changes": "cropped and resized"
       }
     },
     {
       "id": "apollo11_crew",
-      "filename": "apollo11_crew.jpg",
       "title": "Apollo 11 crew",
-      "description": "Three faces with five landmarks each. NASA photo S69-31739, public domain.",
+      "description": "Neil Armstrong, Michael Collins and Buzz Aldrin, with five landmarks on each face.",
       "features": [
         "faces"
       ],
+      "filename": "apollo11_crew.jpg",
       "provenance": {
-        "kind": "stand-in",
-        "source": "OpenCV YuNet 2023mar"
+        "kind": "recorded",
+        "source": "OCI Vision, faces 2.0.13"
+      },
+      "credit": {
+        "author": "NASA",
+        "url": "https://commons.wikimedia.org/wiki/File:Apollo_11_Crew.jpg",
+        "license": "public domain",
+        "changes": "resized"
       }
     },
     {
-      "id": "invoice_1001",
-      "filename": "invoice_1001.jpg",
-      "title": "Invoice",
-      "description": "Seven key-value fields and a line-item table. The totals add up.",
+      "id": "restaurant_bill",
+      "title": "Restaurant bill",
+      "description": "Lunch in Navi Mumbai. The bill adds up, but the line items in the response do not.",
       "features": [
         "document"
       ],
+      "filename": "restaurant_bill.jpg",
       "provenance": {
-        "kind": "stand-in",
-        "source": "Rendered layout; text and polygons are exact, confidences come from RapidOCR"
-      }
-    },
-    {
-      "id": "invoice_1001_revised",
-      "filename": "invoice_1001_revised.jpg",
-      "title": "Invoice, revised",
-      "description": "The same invoice with one more lens and the old totals.",
-      "features": [
-        "document"
-      ],
-      "provenance": {
-        "kind": "stand-in",
-        "source": "Rendered layout; text and polygons are exact, confidences come from RapidOCR"
+        "kind": "recorded",
+        "source": "OCI Document Understanding, document 2.0.34"
+      },
+      "credit": {
+        "author": "Sakurakat",
+        "url": "https://commons.wikimedia.org/wiki/File:Bill_Vishwanand_2026-01-28.jpg",
+        "license": "CC0",
+        "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+        "changes": "resized"
       }
     }
   ]

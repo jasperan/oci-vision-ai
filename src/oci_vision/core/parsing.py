@@ -8,6 +8,7 @@ dictionaries, so there is exactly one parser and a recorded response replays byt
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -117,7 +118,8 @@ def _field(raw: Raw, page: int) -> DocumentField:
         label=label.get("name") or "Unknown",
         printed=(raw.get("field_name") or {}).get("name"),
         value=value.get("text") or "",
-        confidence=value.get("confidence") or 0.0,
+        # Document Understanding scores the key it matched, not the text it read there.
+        confidence=value.get("confidence") or label.get("confidence") or 0.0,
         page=page,
         bounding_polygon=_polygon(value.get("bounding_polygon")),
     )
@@ -150,6 +152,16 @@ def _grid(cells: list[DocumentCell], width: int) -> list[list[str]]:
 
 def _table(raw: Raw, page: int) -> DocumentTable:
     header, body = _cells(raw.get("header_rows")), _cells(raw.get("body_rows"))
+    if not header and (first := min((cell.row for cell in body), default=None)) is not None:
+        # Receipts come back without header rows. A first row free of digits, above rows with them, is one.
+        top = [cell for cell in body if cell.row == first]
+        rest = [cell for cell in body if cell.row != first]
+        if (
+            rest
+            and not any(re.search(r"\d", cell.text) for cell in top)
+            and any(re.search(r"\d", cell.text) for cell in rest)
+        ):
+            header, body = top, rest
     cells = [*header, *body, *_cells(raw.get("footer_rows"))]
     width = max([raw.get("column_count") or 0, *(cell.column + 1 for cell in cells)])
     return DocumentTable(

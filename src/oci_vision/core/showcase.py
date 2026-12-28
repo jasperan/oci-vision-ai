@@ -14,7 +14,7 @@ from oci_vision.core.exports import save_overlay_image, write_json_report
 from oci_vision.core.insights import compare_reports, report_insights, summarize_batch, summarize_report
 from oci_vision.core.models import AnalysisReport
 from oci_vision.eval.detection import evaluate_detection_result
-from oci_vision.gallery import get_gallery_path, load_manifest
+from oci_vision.gallery import COMPARISON, DEFAULT_IMAGE, get_gallery_path, load_manifest
 from oci_vision.workflows import (
     archive_search_workflow,
     inspection_workflow,
@@ -22,7 +22,6 @@ from oci_vision.workflows import (
     shelf_audit_workflow,
 )
 
-COMPARISON = ("invoice_1001.jpg", "invoice_1001_revised.jpg")
 _SOURCE = "https://github.com/jasperan/oci-vision-ai"
 _HOME = "https://jasperan.github.io/oci-vision-ai/"
 
@@ -35,7 +34,10 @@ def build_showcase_snapshot(client: VisionClient) -> tuple[dict[str, Any], dict[
     entries = load_manifest()["images"]
     # Live mode needs real paths; demo mode resolves them by name, so both take the same route.
     reports = {
-        e["filename"]: client.analyze(str(root / e["filename"]), features=e["features"]) for e in entries
+        e["filename"]: client.analyze(
+            str(root / e["filename"]), features=e["features"], document_type="RECEIPT"
+        )
+        for e in entries
     }
     for filename, report in reports.items():
         report.image_path = filename
@@ -50,14 +52,14 @@ def build_showcase_snapshot(client: VisionClient) -> tuple[dict[str, Any], dict[
                     key: entry[key]
                     for key in ("id", "filename", "title", "description", "features", "provenance")
                 },
+                "credit": entry.get("credit"),
                 "summary": summarize_report(report),
                 "insights": report_insights(report),
                 "evaluation": evaluate_detection_result(report.detection, truth) if truth else None,
             }
         )
 
-    invoices = [str(root / name) for name in COMPARISON]
-    dogs = str(root / "street_dogs.jpg")
+    scene, receipt = str(root / DEFAULT_IMAGE), str(root / "restaurant_bill.jpg")
     return {
         "demo": client.is_demo,
         "asset_count": len(entries),
@@ -65,10 +67,12 @@ def build_showcase_snapshot(client: VisionClient) -> tuple[dict[str, Any], dict[
         "batch": summarize_batch(list(reports.values())),
         "comparison": compare_reports(*(reports[name] for name in COMPARISON)),
         "workflows": {
-            "receipt": receipt_workflow(client, invoices[1]),
-            "shelf": shelf_audit_workflow(client, dogs),
-            "inspection": inspection_workflow(client, dogs),
-            "archive_search": archive_search_workflow(client, invoices, query="02 Apr"),
+            "receipt": receipt_workflow(client, receipt, document_type="RECEIPT"),
+            "shelf": shelf_audit_workflow(client, scene),
+            "inspection": inspection_workflow(client, scene),
+            "archive_search": archive_search_workflow(
+                client, [receipt], query="biryani", document_type="RECEIPT"
+            ),
         },
     }, reports
 

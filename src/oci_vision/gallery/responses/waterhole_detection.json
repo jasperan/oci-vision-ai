@@ -1,0 +1,291 @@
+{
+ "image_objects": [
+  {
+   "name": "Deer",
+   "confidence": 0.9026031,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.2716507017612457,
+      "y": 0.7237997055053711
+     },
+     {
+      "x": 0.33550047874450684,
+      "y": 0.7237997055053711
+     },
+     {
+      "x": 0.33550047874450684,
+      "y": 0.8255693316459656
+     },
+     {
+      "x": 0.2716507017612457,
+      "y": 0.8255693316459656
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "confidence": 0.901473,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.7459371089935303,
+      "y": 0.7526668310165405
+     },
+     {
+      "x": 0.8396910429000854,
+      "y": 0.7526668310165405
+     },
+     {
+      "x": 0.8396910429000854,
+      "y": 0.8544378280639648
+     },
+     {
+      "x": 0.7459371089935303,
+      "y": 0.8544378280639648
+     }
+    ]
+   }
+  },
+  {
+   "name": "Camel",
+   "confidence": 0.8923078,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.7584043145179749,
+      "y": 0.5117640495300293
+     },
+     {
+      "x": 0.8544066548347473,
+      "y": 0.5117640495300293
+     },
+     {
+      "x": 0.8544066548347473,
+      "y": 0.604664146900177
+     },
+     {
+      "x": 0.7584043145179749,
+      "y": 0.604664146900177
+     }
+    ]
+   }
+  },
+  {
+   "name": "Giraffe",
+   "confidence": 0.86674196,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.0720873549580574,
+      "y": 0.6906678080558777
+     },
+     {
+      "x": 0.12319529056549072,
+      "y": 0.6906678080558777
+     },
+     {
+      "x": 0.12319529056549072,
+      "y": 0.7701840996742249
+     },
+     {
+      "x": 0.0720873549580574,
+      "y": 0.7701840996742249
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "confidence": 0.8537116,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.69615638256073,
+      "y": 0.8176519870758057
+     },
+     {
+      "x": 0.84703129529953,
+      "y": 0.8176519870758057
+     },
+     {
+      "x": 0.84703129529953,
+      "y": 0.990235447883606
+     },
+     {
+      "x": 0.69615638256073,
+      "y": 0.990235447883606
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "confidence": 0.8428354,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.54377281665802,
+      "y": 0.6924207210540771
+     },
+     {
+      "x": 0.6250134706497192,
+      "y": 0.6924207210540771
+     },
+     {
+      "x": 0.6250134706497192,
+      "y": 0.8162978887557983
+     },
+     {
+      "x": 0.54377281665802,
+      "y": 0.8162978887557983
+     }
+    ]
+   }
+  },
+  {
+   "name": "Deer",
+   "confidence": 0.8318604,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.861391544342041,
+      "y": 0.7358867526054382
+     },
+     {
+      "x": 0.9412269592285156,
+      "y": 0.7358867526054382
+     },
+     {
+      "x": 0.9412269592285156,
+      "y": 0.8406987190246582
+     },
+     {
+      "x": 0.861391544342041,
+      "y": 0.8406987190246582
+     }
+    ]
+   }
+  },
+  {
+   "name": "Giraffe",
+   "confidence": 0.81538254,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.2718271315097809,
+      "y": 0.7225629091262817
+     },
+     {
+      "x": 0.3355221450328827,
+      "y": 0.7225629091262817
+     },
+     {
+      "x": 0.3355221450328827,
+      "y": 0.8258506059646606
+     },
+     {
+      "x": 0.2718271315097809,
+      "y": 0.8258506059646606
+     }
+    ]
+   }
+  },
+  {
+   "name": "Tree",
+   "confidence": 0.8068922,
+   "bounding_polygon": {
+    "normalized_vertices": [
+     {
+      "x": 0.7342162728309631,
+      "y": 0.44035622477531433
+     },
+     {
+      "x": 0.764746367931366,
+      "y": 0.44035622477531433
+     },
+     {
+      "x": 0.764746367931366,
+      "y": 0.4712439179420471
+     },
+     {
+      "x": 0.7342162728309631,
+      "y": 0.4712439179420471
+     }
+    ]
+   }
+  }
+ ],
+ "labels": null,
+ "ontology_classes": [
+  {
+   "name": "Tree",
+   "parent_names": [
+    "Plant"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Camel",
+   "parent_names": [
+    "Mammal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Deer",
+   "parent_names": [
+    "Wildlife",
+    "Mammal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Giraffe",
+   "parent_names": [
+    "Wildlife",
+    "Mammal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Mammal",
+   "parent_names": [
+    "Vertebrate"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Plant",
+   "parent_names": [],
+   "synonym_names": []
+  },
+  {
+   "name": "Wildlife",
+   "parent_names": [
+    "Animal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Vertebrate",
+   "parent_names": [
+    "Animal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Animal",
+   "parent_names": [],
+   "synonym_names": []
+  }
+ ],
+ "image_text": null,
+ "detected_faces": null,
+ "image_classification_model_version": null,
+ "object_detection_model_version": "2.0.11",
+ "text_detection_model_version": null,
+ "face_detection_model_version": null,
+ "errors": []
+}

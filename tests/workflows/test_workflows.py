@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,7 @@ from oci_vision.workflows import (
     shelf_audit_workflow,
 )
 from oci_vision.workflows.receipts import parse_amount, reconcile
+from tests.invoices import invoice, revised_invoice
 
 client = VisionClient(demo=True)
 
@@ -43,28 +45,31 @@ def test_parse_amount(text, amount):
 
 
 def test_receipt_that_adds_up():
-    summary = receipt_workflow(client, "invoice_1001.jpg")
-
-    assert summary["reconciled"] is True
-    assert summary["fields"]["InvoiceId"] == "INV-1001"
-    assert summary["line_items"][0] == {
-        "Description": "Survey lens, 35 mm",
-        "Qty": "2",
-        "Unit price": "£340.00",
-        "Amount": "£680.00",
-    }
+    assert {check["ok"] for check in reconcile(invoice().document)} == {True}
 
 
 def test_receipt_whose_total_was_not_updated():
-    summary = receipt_workflow(client, "invoice_1001_revised.jpg")
-
-    assert summary["reconciled"] is False
-    failed = [check for check in summary["checks"] if not check["ok"]]
+    failed = [check for check in reconcile(revised_invoice().document) if not check["ok"]]
     assert [(c["field"], c["stated"], c["computed"]) for c in failed] == [("Subtotal", "974.00", "1,314.00")]
 
 
+def test_a_real_bill_whose_line_items_lost_a_dish():
+    summary = receipt_workflow(client, "restaurant_bill.jpg", document_type="RECEIPT")
+    checks = {check["check"]: check for check in summary["checks"]}
+
+    assert summary["reconciled"] is False
+    assert summary["fields"]["MerchantName"] == "HOTEL VISHWANAND"
+    assert checks["Table rows add up to Subtotal"]["ok"]
+    lost = checks.pop("Line items add up to Subtotal")
+    assert (lost["computed"], lost["stated"], lost["cells"]) == ("300.00", "500.00", [[0, 2, 2]])
+    assert lost["note"].startswith("TRIPLE SEZ FRIED RICE, 200.00")
+    # The page prints SGST and CGST, but no tax field came back, so 500 to 525 is not called an error.
+    assert all(check["ok"] for check in checks.values())
+    assert not any("Total" in name and name.startswith("Subtotal") for name in checks)
+
+
 def test_receipt_with_nothing_to_check_is_not_called_correct():
-    assert receipt_workflow(client, "street_dogs.jpg")["reconciled"] is None
+    assert receipt_workflow(client, "waterhole.jpg")["reconciled"] is None
 
 
 def _document(fields: dict[str, str], header: list[str], *rows: list[str]) -> DocumentResult:
@@ -157,7 +162,7 @@ def test_reconcile_ignores_a_tax_summary_table():
 
 
 def test_reconcile_points_at_the_amounts_it_used():
-    checks = receipt_workflow(client, "invoice_1001_revised.jpg")["checks"]
+    checks = reconcile(revised_invoice().document)
     wrong = next(check for check in checks if not check["ok"])
     assert (wrong["fields"], wrong["cells"]) == ([4], [[0, 1, 3], [0, 2, 3], [0, 3, 3]])
 
@@ -175,23 +180,28 @@ def test_reconcile_skips_unreadable_rows_and_allows_a_cent_of_rounding():
 
 
 def test_shelf_audit_says_which_counts_to_distrust():
-    summary = shelf_audit_workflow(client, "street_dogs.jpg")
+    summary = shelf_audit_workflow(client, "waterhole.jpg")
 
-    assert summary["objects"]["Dog"] == 5
-    assert summary["lowest_confidence"]["Dog"] == 0.7997
-    assert summary["review"][0].startswith("One box, two labels: Bear")
+    assert summary["objects"]["Deer"] == 5
+    assert summary["lowest_confidence"]["Deer"] == 0.8319
+    assert summary["review"][0].startswith("One box, two labels: Deer")
 
 
 def test_inspection_combines_features():
-    summary = inspection_workflow(client, "street_dogs.jpg")
-    assert summary["classification"][0] == "Dog" and summary["detection"]["Car"] == 2
+    summary = inspection_workflow(client, "waterhole.jpg")
+    assert summary["classification"][0] == "Springbok" and summary["detection"]["Giraffe"] == 2
 
 
 def test_archive_search_returns_where_it_matched():
-    images = ["invoice_1001.jpg", "invoice_1001_revised.jpg", "street_dogs.jpg"]
+    documents = {
+        "first.jpg": invoice().document,
+        "second.jpg": revised_invoice().document,
+        "photo.jpg": None,
+    }
+    archive = SimpleNamespace(analyze_document=lambda image, **_: documents[image])
 
-    assert archive_search_workflow(client, images, "inv-1001")["match_count"] == 2
-    revised = archive_search_workflow(client, images, "02 apr")
+    assert archive_search_workflow(archive, list(documents), "inv-1001")["match_count"] == 2
+    revised = archive_search_workflow(archive, list(documents), "02 apr")
     assert [(m["image"], m["hits"]) for m in revised["matches"]] == [
-        ("invoice_1001_revised.jpg", ["Issue Date: 02 Apr 2026"])
+        ("second.jpg", ["Issue Date: 02 Apr 2026"])
     ]

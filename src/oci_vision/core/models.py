@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from pydantic import BaseModel, computed_field
+from pydantic import BaseModel, ConfigDict, computed_field
 
 FEATURES = ("classification", "detection", "text", "faces", "document")
 _ALIASES = {"ocr": "text", "objects": "detection", "labels": "classification"}
@@ -108,6 +108,12 @@ class DetectionResult(BaseModel):
         return [o for o in self.objects if o.confidence >= threshold]
 
 
+class LabelledObject(DetectedObject):
+    model_config = ConfigDict(from_attributes=True)
+
+    confidence: float = 1.0  # A person drew it, so the file does not have to say.
+
+
 class DetectionTruth(DetectionResult):
     """Hand-labelled objects, plus the classes that were exhaustively labelled.
 
@@ -116,6 +122,7 @@ class DetectionTruth(DetectionResult):
     """
 
     model_version: str = "hand-labelled"
+    objects: list[LabelledObject]
     evaluated_classes: list[str] | None = None
     note: str = ""
 

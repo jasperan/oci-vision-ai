@@ -74,7 +74,7 @@ _SUMMARY = re.compile(rf"({_SUBTOTAL}|{_TAX}|{_CHARGE}|{_DISCOUNT}|{_TOTAL}|{_DU
 def _words(label: str) -> str:
     """``InvoiceTotal``, ``Invoice total:`` and ``Invoice total (GBP)`` are the same key."""
     spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", label)
-    return re.sub(r"\([^)]*\)|\d+([.,]\d+)?\s*%|[:*]", "", spaced).lower().strip()
+    return re.sub(r"\([^)]*\)|\d+([.,]\d+)?\s*%|[:*@]", "", spaced).lower().strip()
 
 
 @dataclass(slots=True)
@@ -135,6 +135,12 @@ def _totals(document: DocumentResult, read: Callable[[str], Decimal | None]) -> 
         tax for tax in totals.taxes if _words(tax.name).startswith("total") or _is_total_tax(document, tax)
     ]:
         totals.taxes = stated[:1]
+    if not totals.taxes:
+        # The service may read "SGST @2.5% 12.50" and still not return a tax field. Then we know of an
+        # amount but not what it is.
+        known = rf"({_TAX}|{_CHARGE}|{_DISCOUNT})[\s\d.,-]*"
+        if any(re.fullmatch(known, _words(line.text)) for line in document.lines):
+            totals.complete = False
     # What is left to pay equals the total only when nothing was paid before.
     totals.total = totals.total or (due if totals.complete else None)
     return totals
@@ -176,7 +182,7 @@ def _table_lines(number: int, table: DocumentTable, read: Callable[[str], Decima
     quantity = _column(headers, r"qty|quantity", r"$^")
     price = _column(headers, r"price|unit cost|rate", r"tax|vat|gst")
     price = _column(headers, r"^unit$", r"$^") if price is None else price
-    if any(re.search(r"discount|tax|vat|gst", header) for header in headers):
+    if quantity == price or any(re.search(r"discount|tax|vat|gst", header) for header in headers):
         price = None  # Quantity times price is not the whole story in this table.
 
     def text(row: list[str], column: int | None) -> str:
@@ -202,21 +208,8 @@ def _table_lines(number: int, table: DocumentTable, read: Callable[[str], Decima
     return lines
 
 
-def _lines(document: DocumentResult, read: Callable[[str], Decimal | None]) -> list[_Line]:
-    """The line items, from the one table that has them or from the service's own grouping."""
-    found: dict[tuple[str, ...], list[_Line]] = {}
-    for number, table in enumerate(document.tables):
-        if lines := _table_lines(number, table, read):
-            # A table that continues on the next page repeats its header.
-            found.setdefault(tuple(table.header_rows), []).extend(lines)
-    if len(found) > 1:  # A tax summary often looks like a second item table. Items have a price or a count.
-        found = {
-            key: lines
-            for key, lines in found.items()
-            if any("quantity" in line.cells or "price" in line.cells for line in lines)
-        }
-    if found:
-        return next(iter(found.values())) if len(found) == 1 else []
+def _item_lines(document: DocumentResult, read: Callable[[str], Decimal | None]) -> list[_Line]:
+    """The lines the service grouped as items."""
 
     def value(item: dict[str, str], *names: str) -> str:
         return next((item[name] for name in names if name in item), "")
@@ -233,7 +226,30 @@ def _lines(document: DocumentResult, read: Callable[[str], Decimal | None]) -> l
     ]
 
 
+def _printed_lines(document: DocumentResult, read: Callable[[str], Decimal | None]) -> list[_Line]:
+    """The lines of the one table that lists items, or nothing if several could be it."""
+    found: dict[tuple[str, ...], list[_Line]] = {}
+    for number, table in enumerate(document.tables):
+        if lines := _table_lines(number, table, read):
+            # A table that continues on the next page repeats its header.
+            found.setdefault(tuple(table.header_rows), []).extend(lines)
+    if len(found) > 1:  # A tax summary often looks like a second item table. Items have a price or a count.
+        found = {
+            key: lines
+            for key, lines in found.items()
+            if any("quantity" in line.cells or "price" in line.cells for line in lines)
+        }
+    return next(iter(found.values())) if len(found) == 1 else []
+
+
 # -- Checks ----------------------------------------------------------------------------------------
+
+
+def _dropped(printed: list[_Line], grouped: list[_Line], gap: Decimal) -> list[_Line]:
+    """Table rows that never became line items, if they explain the gap exactly."""
+    names = {line.name.casefold() for line in grouped}
+    missing = [line for line in printed if line.name.casefold() not in names and line.amount is not None]
+    return missing if _near(sum((line.amount for line in missing), Decimal()), gap) else []
 
 
 def reconcile(document: DocumentResult) -> list[dict[str, Any]]:
@@ -250,7 +266,9 @@ def reconcile(document: DocumentResult) -> list[dict[str, Any]]:
     def read(text: str) -> Decimal | None:
         return parse_amount(text, mark)
 
-    lines, totals = _lines(document, read), _totals(document, read)
+    # The service reads the items twice: as a table and as grouped line items. The two can disagree.
+    printed, grouped = _printed_lines(document, read), _item_lines(document, read)
+    totals = _totals(document, read)
     checks: list[dict[str, Any]] = []
 
     def check(
@@ -262,6 +280,7 @@ def reconcile(document: DocumentResult) -> list[dict[str, Any]]:
         target: _Amount | None = None,
         amounts: Iterable[_Amount] = (),
         cells: Iterable[list[int]] = (),
+        note: str = "",
     ) -> None:
         checks.append(
             {
@@ -273,41 +292,57 @@ def reconcile(document: DocumentResult) -> list[dict[str, Any]]:
                 "ok": abs(stated - computed) <= slack,
                 "fields": [amount.index for amount in [*amounts, *([target] if target else [])]],
                 "cells": list(cells),
+                "note": note,
             }
         )
 
-    for line in lines:
+    located = {line.name.casefold(): line.cells for line in printed}
+    for line in grouped if any(line.price is not None for line in grouped) else printed:
         if line.amount is None or line.quantity is None or line.price is None:
             continue
         # A printed unit price is rounded, and the rounding grows with the quantity.
         slack = _CENT + abs(line.quantity) * Decimal(5).scaleb(min(line.price.as_tuple().exponent, -2) - 1)
         computed = abs(line.quantity * line.price).copy_sign(line.amount)  # Credits print either sign.
-        check(f"{line.name}: quantity × price", line.amount, computed, slack=slack, cells=line.cells.values())
+        check(
+            f"{line.name}: quantity × price",
+            line.amount,
+            computed,
+            slack=slack,
+            cells=(line.cells or located.get(line.name.casefold(), {})).values(),
+        )
 
     subtotal, total = totals.subtotal, totals.total
-    items = [line for line in lines if line.amount is not None or line.amount_text.strip()]
-    if items and all(line.amount is not None for line in items) and (target := subtotal or total):
+    target = subtotal or total
+    sources = {"Table rows" if grouped else "Line items": printed, "Line items": grouped or printed}
+    for source, lines in sources.items():
+        items = [line for line in lines if line.amount is not None or line.amount_text.strip()]
+        if not target or not items or any(line.amount is None for line in items):
+            continue
         summed = sum((line.amount for line in items), Decimal())
         # Lines may be printed before or after tax and discounts. Any reading that fits will do.
-        readings = {"Line items add up to": Decimal()}
+        readings = {"add up to": Decimal()}
         if totals.taxes:
-            readings["Line items plus tax add up to"] = sum((a.value for a in totals.taxes), Decimal())
+            readings["plus tax add up to"] = sum((a.value for a in totals.taxes), Decimal())
         if totals.discounts:
-            readings["Line items less discount add up to"] = -sum(
-                (abs(a.value) for a in totals.discounts), Decimal()
-            )
+            readings["less discount add up to"] = -sum((abs(a.value) for a in totals.discounts), Decimal())
         if target is total:
-            readings["Line items plus tax and other charges add up to"] = totals.net
+            readings["plus tax and other charges add up to"] = totals.net
         fits = next((name for name, more in readings.items() if _near(summed + more, target.value)), None)
-        if fits or totals.complete:
-            name = fits or "Line items add up to"
-            check(
-                f"{name} {target.name}",
-                target.value,
-                summed + readings[name],
-                target=target,
-                cells=[line.cells["amount"] for line in items if line.cells],
-            )
+        # With a subtotal, nothing stands between the lines and the sum, so a gap is always worth reporting.
+        if not fits and not totals.complete and target is total:
+            continue
+        dropped = [] if fits or lines is printed else _dropped(printed, grouped, target.value - summed)
+        check(
+            f"{source} {fits or 'add up to'} {target.name}",
+            target.value,
+            summed + readings[fits or "add up to"],
+            target=target,
+            cells=[line.cells["amount"] for line in dropped or items if line.cells],
+            note="".join(
+                f"{line.name}, {line.amount:,.2f}, is in the table but missing from the line items. "
+                for line in dropped
+            ).strip(),
+        )
     if subtotal and total:
         computed = subtotal.value + totals.net
         included = sum((tax.value for tax in totals.taxes), Decimal())

@@ -169,11 +169,19 @@ def test_filtering_by_threshold_never_changes_the_matches_that_remain():
 
 
 def test_recorded_response_against_hand_labels():
-    prediction = VisionClient(demo=True).detect_objects("street_dogs.jpg")
-    metrics = evaluate_detection_result(prediction, load_truth("street_dogs.jpg"))
+    prediction = VisionClient(demo=True).detect_objects("waterhole.jpg")
+    metrics = evaluate_detection_result(prediction, load_truth("waterhole.jpg"))
 
-    assert (metrics["true_positives"], metrics["false_positives"], metrics["false_negatives"]) == (8, 2, 9)
+    assert (metrics["true_positives"], metrics["false_positives"], metrics["false_negatives"]) == (5, 3, 6)
     assert {(c["predicted"], c["actual"]) for c in metrics["confusions"]} == {
-        ("Bull", "Dog"),
-        ("Bear", "Dog"),
+        ("Camel", "Elephant"),
+        ("Giraffe", "Deer"),
     }
+
+
+def test_hand_labels_need_no_confidence():
+    corners = [{"x": x, "y": y} for x, y in ((0, 0), (0.5, 0), (0.5, 0.5), (0, 0.5))]
+    truth = DetectionTruth.model_validate(
+        {"objects": [{"name": "Dog", "bounding_polygon": {"normalized_vertices": corners}}]}
+    )
+    assert evaluate_detection_result(_result(("Dog", 0.9, (0, 0, 0.5, 0.5))), truth)["f1"] == 1.0

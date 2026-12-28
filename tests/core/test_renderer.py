@@ -104,9 +104,9 @@ def test_labels_avoid_each_other_and_stay_on_the_canvas():
 
 
 def test_a_class_has_one_colour_everywhere():
-    report = VisionClient(demo=True).analyze("street_dogs.jpg")
+    report = VisionClient(demo=True).analyze("waterhole.jpg")
     colors = class_colors(report)
-    assert colors["Dog"] == PALETTE[0] and len(set(colors.values())) == len(colors) == 6
+    assert colors["Deer"] == PALETTE[0] and len(set(colors.values())) == len(colors) == 4
     assert all(mark.color == colors[mark.label] for mark in build_marks(report))
 
 

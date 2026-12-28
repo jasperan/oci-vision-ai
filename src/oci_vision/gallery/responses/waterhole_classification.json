@@ -1,0 +1,137 @@
+{
+ "image_objects": null,
+ "labels": [
+  {
+   "name": "Springbok",
+   "confidence": 0.9992938
+  },
+  {
+   "name": "Wildlife",
+   "confidence": 0.99841785
+  },
+  {
+   "name": "Antelope",
+   "confidence": 0.9957131
+  },
+  {
+   "name": "Grassland",
+   "confidence": 0.9744769
+  },
+  {
+   "name": "Animal",
+   "confidence": 0.9461313
+  },
+  {
+   "name": "Mammal",
+   "confidence": 0.9140541
+  },
+  {
+   "name": "Landscape",
+   "confidence": 0.8535112
+  },
+  {
+   "name": "Bird",
+   "confidence": 0.80956227
+  },
+  {
+   "name": "Deer",
+   "confidence": 0.76221627
+  },
+  {
+   "name": "Plant",
+   "confidence": 0.7537703
+  }
+ ],
+ "ontology_classes": [
+  {
+   "name": "Grassland",
+   "parent_names": [
+    "Field"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Mammal",
+   "parent_names": [
+    "Vertebrate"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Plant",
+   "parent_names": [],
+   "synonym_names": []
+  },
+  {
+   "name": "Landscape",
+   "parent_names": [
+    "Nature"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Springbok",
+   "parent_names": [],
+   "synonym_names": []
+  },
+  {
+   "name": "Wildlife",
+   "parent_names": [
+    "Animal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Animal",
+   "parent_names": [],
+   "synonym_names": []
+  },
+  {
+   "name": "Bird",
+   "parent_names": [
+    "Vertebrate"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Antelope",
+   "parent_names": [
+    "Wildlife",
+    "Mammal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Deer",
+   "parent_names": [
+    "Wildlife",
+    "Mammal"
+   ],
+   "synonym_names": []
+  },
+  {
+   "name": "Nature",
+   "parent_names": [],
+   "synonym_names": []
+  },
+  {
+   "name": "Field",
+   "parent_names": [],
+   "synonym_names": []
+  },
+  {
+   "name": "Vertebrate",
+   "parent_names": [
+    "Animal"
+   ],
+   "synonym_names": []
+  }
+ ],
+ "image_text": null,
+ "detected_faces": null,
+ "image_classification_model_version": "2.2.15",
+ "object_detection_model_version": null,
+ "text_detection_model_version": null,
+ "face_detection_model_version": null,
+ "errors": []
+}

@@ -104,7 +104,8 @@ button:hover, select:hover { border-color: var(--muted); }
 .panel section > h2 { margin-bottom: 8px; display: flex; justify-content: space-between; gap: 12px; }
 .panel h2 span { font-weight: 400; color: var(--muted); }
 .panel .about p { color: var(--muted); margin-top: 6px; }
-.panel .about .standin, .pane .standin { color: var(--text); }
+.credit { font-size: 13px; }
+.panel .note { color: var(--muted); margin-top: 12px; }
 .panel .controls { position: sticky; top: 0; z-index: 1; background: var(--panel); }
 .flags { list-style: none; display: grid; gap: 4px; }
 .flags li { padding-left: 14px; position: relative; }
@@ -155,6 +156,7 @@ button:hover, select:hover { border-color: var(--muted); }
 .rows .flag { grid-template-columns: 10px 1fr; }
 .rows .check { grid-template-columns: 1fr auto; }
 .rows .bad { grid-column: 1 / -1; color: var(--wrong-ink); font-weight: 500; }
+.rows .check small { grid-column: 1 / -1; }
 .rows .ok { color: var(--right-ink); }
 .labels { columns: 2; column-gap: 28px; }
 .labels div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; break-inside: avoid; }
@@ -175,7 +177,7 @@ button:hover, select:hover { border-color: var(--muted); }
 /* Changes under a comparison */
 .changes { max-height: 38vh; overflow-y: auto; padding: 16px var(--gap); border-top: 1px solid var(--line); }
 .changes table { border-collapse: collapse; width: 100%; }
-.changes th, .changes td { text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); }
+.changes th, .changes td { vertical-align: top; text-align: left; padding: 6px 12px 6px 0; border-bottom: 1px solid var(--line); }
 .changes th { font-weight: 500; color: var(--muted); }
 .changes tbody tr { cursor: pointer; }
 .changes tbody .on { background: var(--raised); }

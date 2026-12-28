@@ -31,38 +31,38 @@ async def test_demo_opens_with_the_first_image_analysed_and_drawn():
     app = VisionCockpitApp(CockpitConfig(demo=True))
     async with app.run_test(size=(150, 44)) as pilot:
         await _settle(app, pilot)
-        assert "Bear 90.8% and Dog 89.8%" in _text(app, "#results")
+        assert "Deer 90.3% and Giraffe 81.5%" in _text(app, "#results")
         assert "Recorded OCI response" in _text(app, "#status")
         drawn = app.query_one(Preview).lines
         assert len(drawn) > 15 and any("▌" in line.text for line in drawn)
 
 
 async def test_moving_through_the_gallery_analyses_and_compares():
-    app = VisionCockpitApp(CockpitConfig(demo=True, image="invoice_1001.jpg"))
+    app = VisionCockpitApp(CockpitConfig(demo=True, image="waterhole.jpg"))
     async with app.run_test(size=(150, 44)) as pilot:
         await _settle(app, pilot)
         app.query_one("#gallery", OptionList).focus()
         await pilot.press("down")
         await _settle(app, pilot)
-        assert app.current_report.image_path == "invoice_1001_revised.jpg"
-        assert "Survey lens, 35 mm: Qty" in _text(app, "#changes")
-        assert "Stand-in data" in _text(app, "#status")
+        assert app.current_report.image_path == "waterhole_small.jpg"
+        assert "Horse 85.2%, Camel 78.9%" in _text(app, "#changes")
+        assert "Recorded" in _text(app, "#status")
 
 
 async def test_threshold_keys_hide_and_restore_detections():
     app = VisionCockpitApp(CockpitConfig(demo=True))
     async with app.run_test(size=(150, 44)) as pilot:
         await _settle(app, pilot)
-        # The lowest score is 79%, so the first press already hides something.
+        # The lowest score is 80.7%, so the first press already hides something.
         await pilot.press("right_square_bracket")
         assert "Tree" not in _text(app, "#results")
-        app.action_threshold(0.17)
+        app.action_threshold(0.09)
         await pilot.pause()
-        assert "Bull" not in _text(app, "#results") and "Dog" in _text(app, "#results")
-        assert "below 96%" in _text(app, "#status")
-        app.action_threshold(-0.17)
+        assert "Camel" not in _text(app, "#results") and "Deer" in _text(app, "#results")
+        assert "below 90%" in " ".join(_text(app, "#status").split())
+        app.action_threshold(-0.09)
         await pilot.press("left_square_bracket")
-        assert app.threshold == 0 and "Van" in _text(app, "#results")
+        assert app.threshold == 0 and "Tree" in _text(app, "#results")
 
 
 async def test_clearing_every_feature_asks_for_one():
@@ -82,10 +82,10 @@ async def test_archive_search_waits_for_a_query():
         await _settle(app, pilot)
         query = app.query_one("#query", Input)
         assert query.display and app.focused is query
-        query.value = "02 Apr"
+        query.value = "biryani"
         await pilot.press("enter")
         await _settle(app, pilot)
-        assert "invoice_1001_revised.jpg" in _text(app, "#workflow-output")
+        assert "restaurant_bill.jpg" in _text(app, "#workflow-output")
 
 
 async def test_export_keys_write_files(tmp_path, monkeypatch):
@@ -95,8 +95,8 @@ async def test_export_keys_write_files(tmp_path, monkeypatch):
         await _settle(app, pilot)
         await pilot.press("j", "h", "o")
         await pilot.pause()
-    assert json.loads(Path("street_dogs_report.json").read_text(encoding="utf-8"))["detection"]
-    assert Path("street_dogs_report.html").exists() and Path("street_dogs_overlay.png").exists()
+    assert json.loads(Path("waterhole_report.json").read_text(encoding="utf-8"))["detection"]
+    assert Path("waterhole_report.html").exists() and Path("waterhole_overlay.png").exists()
 
 
 async def test_live_mode_calls_nothing_until_asked(monkeypatch):

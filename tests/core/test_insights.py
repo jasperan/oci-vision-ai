@@ -9,16 +9,27 @@ from oci_vision.core.insights import (
     summarize_batch,
     summarize_report,
 )
-from oci_vision.core.models import AnalysisReport, DocumentCell, DocumentField, DocumentResult, DocumentTable
+from oci_vision.core.models import (
+    AnalysisReport,
+    BoundingPolygon,
+    DetectedObject,
+    DetectionResult,
+    DocumentCell,
+    DocumentField,
+    DocumentResult,
+    DocumentTable,
+    Vertex,
+)
+from tests.invoices import invoice, revised_invoice
 
 client = VisionClient(demo=True)
 
 
 def test_summary_counts_objects_by_class():
-    summary = summarize_report(client.analyze("street_dogs.jpg"))
+    summary = summarize_report(client.analyze("waterhole.jpg"))
 
-    assert summary["top_label"] == "Dog"
-    assert summary["object_counts"] == {"Dog": 5, "Bull": 1, "Car": 2, "Bear": 1, "Van": 1, "Tree": 1}
+    assert summary["top_label"] == "Springbok"
+    assert summary["object_counts"] == {"Deer": 5, "Camel": 1, "Giraffe": 2, "Tree": 1}
 
 
 def test_repeated_field_labels_are_all_counted():
@@ -30,22 +41,23 @@ def test_repeated_field_labels_are_all_counted():
     assert summarize_report(report)["document_field_count"] == 2
 
 
-def test_contested_boxes_finds_the_dog_that_is_also_a_bear():
-    pairs = contested_boxes(client.detect_objects("street_dogs.jpg"))
+def test_contested_boxes_finds_the_deer_that_is_also_a_giraffe():
+    pairs = contested_boxes(client.detect_objects("waterhole.jpg"))
 
-    assert [(a.name, b.name) for a, b in pairs] == [("Bear", "Dog")]
-    assert "One box, two labels: Bear 90.8% and Dog 89.8%" in report_insights(
-        client.analyze("street_dogs.jpg")
+    assert [(a.name, b.name) for a, b in pairs] == [("Deer", "Giraffe")]
+    assert "One box, two labels: Deer 90.3% and Giraffe 81.5%" in report_insights(
+        client.analyze("waterhole.jpg")
     )
 
 
 def test_a_class_and_its_ancestor_on_one_box_agree():
-    detection = client.detect_objects("street_dogs.jpg")
-    van = next(obj for obj in detection.objects if obj.name == "Van")
-    same_box = [van.model_copy(update={"name": name}) for name in ("Van", "Car", "Vehicle", "Tree")]
-    detection.objects = same_box
+    detection = client.detect_objects("waterhole.jpg")
+    deer = detection.objects[0]
+    detection.objects = [
+        deer.model_copy(update={"name": name}) for name in ("Deer", "Mammal", "Animal", "Tree")
+    ]
 
-    # Van is a Car, which is a Land vehicle, which is a Vehicle.
+    # The response says a Deer is a Mammal, which is a Vertebrate, which is an Animal.
     assert [item["objects"] for item in review_items(detection) if item["kind"] == "contested"] == [
         [0, 3],
         [1, 3],
@@ -54,9 +66,7 @@ def test_a_class_and_its_ancestor_on_one_box_agree():
 
 
 def test_compare_names_the_cells_and_fields_that_changed():
-    comparison = compare_reports(
-        client.analyze("invoice_1001.jpg"), client.analyze("invoice_1001_revised.jpg")
-    )
+    comparison = compare_reports(invoice(), revised_invoice())
 
     cells = [
         (c["row_label"], c["header"], c["left"], c["right"]) for c in comparison["document_table_changes"]
@@ -75,6 +85,34 @@ def test_compare_names_the_cells_and_fields_that_changed():
             "right_index": 1,
         }
     ]
+
+
+def test_two_sizes_of_one_photo_are_compared_place_by_place():
+    comparison = compare_reports(client.analyze("waterhole.jpg"), client.analyze("waterhole_small.jpg"))
+
+    assert [(c["left"], c["right"]) for c in comparison["object_changes"]] == [
+        ("Giraffe 86.7%", "Bird 79.5%"),
+        ("Camel 89.2%", "Horse 85.2%, Camel 78.9%"),
+        ("Deer 84.3%", None),
+        ("Deer 90.3%, Giraffe 81.5%", None),
+        ("Tree 80.7%", None),
+    ]
+
+
+def test_photos_of_different_scenes_are_compared_by_count_alone():
+    def scene(*lefts: float) -> AnalysisReport:
+        def box(x: float) -> BoundingPolygon:
+            corners = [(x, 0), (x + 0.1, 0), (x + 0.1, 0.1), (x, 0.1)]
+            return BoundingPolygon(normalized_vertices=[Vertex(x=a, y=b) for a, b in corners])
+
+        objects = [DetectedObject(name="Dog", confidence=0.9, bounding_polygon=box(x)) for x in lefts]
+        return AnalysisReport(
+            image_path="a.png", detection=DetectionResult(model_version="1", objects=objects)
+        )
+
+    comparison = compare_reports(scene(0, 0.2, 0.4), scene(0.6, 0.8))
+    assert comparison["object_changes"] == []
+    assert [d["delta"] for d in comparison["object_deltas"]] == [-1]
 
 
 def _document(fields=(), tables=()) -> AnalysisReport:
@@ -149,17 +187,17 @@ def test_a_removed_table_does_not_shift_the_ones_after_it():
 
 
 def test_compare_reports_features_only_one_side_has():
-    comparison = compare_reports(client.analyze("street_dogs.jpg"), client.analyze("departures_board.jpg"))
+    comparison = compare_reports(client.analyze("waterhole.jpg"), client.analyze("departures_board.jpg"))
 
     assert comparison["left_only_features"] == ["classification", "detection"]
     assert comparison["right_only_features"] == ["text"]
-    # The board was never searched for objects, so "Dog: 5 to 0" would be a false statement.
+    # The board was never searched for objects, so "Deer: 5 to 0" would be a false statement.
     assert comparison["object_deltas"] == []
 
 
 def test_batch_totals_every_report():
-    names = ("street_dogs.jpg", "departures_board.jpg", "invoice_1001.jpg", "apollo11_crew.jpg")
+    names = ("waterhole.jpg", "departures_board.jpg", "restaurant_bill.jpg", "apollo11_crew.jpg")
     batch = summarize_batch([client.analyze(name) for name in names])
 
     assert batch["report_count"] == 4
-    assert (batch["total_faces"], batch["total_ocr_lines"], batch["total_document_fields"]) == (3, 42, 7)
+    assert (batch["total_faces"], batch["total_ocr_lines"], batch["total_document_fields"]) == (3, 58, 7)

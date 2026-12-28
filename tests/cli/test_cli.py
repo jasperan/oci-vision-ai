@@ -30,20 +30,20 @@ def run(*args: str, code: int = 0) -> str:
 @pytest.mark.parametrize(
     ("command", "image", "expected"),
     [
-        ("classify", "street_dogs.jpg", "Dog collar"),
-        ("detect", "street_dogs.jpg", "One box, two labels: Bear 90.8% and Dog 89.8%"),
-        ("ocr", "departures_board.jpg", "Budapest-Keleti"),
+        ("classify", "waterhole.jpg", "Springbok"),
+        ("detect", "waterhole.jpg", "One box, two labels: Deer 90.3% and Giraffe 81.5%"),
+        ("ocr", "departures_board.jpg", "KUALA LUMPUR"),
         ("faces", "apollo11_crew.jpg", "5 landmarks"),
-        ("document", "invoice_1001_revised.jpg", "1,314.00"),
+        ("document", "restaurant_bill.jpg", "missing from the line items"),
     ],
 )
 def test_single_feature_commands_show_their_result(command, image, expected):
     assert expected in run(command, image, "--demo")
 
 
-def test_output_says_whether_a_response_is_real():
-    assert "recorded OCI response" in run("analyze", "street_dogs.jpg", "--demo")
-    assert "stand-in data, not an OCI response" in run("analyze", "invoice_1001.jpg", "--demo")
+def test_output_names_the_service_that_was_recorded():
+    assert "recorded from OCI Vision" in run("analyze", "waterhole.jpg", "--demo")
+    assert "recorded from OCI Document Understanding" in run("analyze", "restaurant_bill.jpg", "--demo")
 
 
 def test_json_survives_narrow_terminals(monkeypatch):
@@ -51,37 +51,37 @@ def test_json_survives_narrow_terminals(monkeypatch):
     monkeypatch.setenv("COLUMNS", "20")
     for args in (
         ["analyze", "departures_board.jpg", "--demo", "-f", "json"],
-        ["workflow", "inspection", "street_dogs.jpg", "--demo", "-f", "json"],
-        ["compare", "invoice_1001.jpg", "invoice_1001_revised.jpg", "--demo", "-f", "json"],
-        ["batch", "street_dogs.jpg", "invoice_1001.jpg", "--demo", "-f", "json"],
+        ["workflow", "inspection", "waterhole.jpg", "--demo", "-f", "json"],
+        ["compare", "waterhole.jpg", "waterhole_small.jpg", "--demo", "-f", "json"],
+        ["batch", "waterhole.jpg", "restaurant_bill.jpg", "--demo", "-f", "json"],
         ["showcase", "--demo", "-f", "json"],
     ):
         assert json.loads(run(*args))
 
 
 def test_html_report_defaults_to_the_image_name():
-    run("analyze", "street_dogs.jpg", "--demo", "-f", "html")
-    assert '"verdict":"wrong"' in Path("street_dogs_report.html").read_text(encoding="utf-8")
+    run("analyze", "waterhole.jpg", "--demo", "-f", "html")
+    assert '"verdict":"wrong"' in Path("waterhole_report.html").read_text(encoding="utf-8")
 
 
 def test_saving_an_overlay_keeps_json_output_clean():
-    assert json.loads(run("analyze", "street_dogs.jpg", "--demo", "-f", "json", "--save-overlay", "o.png"))
+    assert json.loads(run("analyze", "waterhole.jpg", "--demo", "-f", "json", "--save-overlay", "o.png"))
     assert Path("o.png").exists()
 
 
 def test_threshold_hides_detections():
-    data = json.loads(run("analyze", "street_dogs.jpg", "--demo", "-f", "json", "--threshold", "0.95"))
-    assert len(data["detection"]["objects"]) == 4
+    data = json.loads(run("analyze", "waterhole.jpg", "--demo", "-f", "json", "--threshold", "0.9"))
+    assert len(data["detection"]["objects"]) == 2
 
 
 def test_mistakes_are_explained_without_a_traceback():
     assert "Bundled images: apollo11_crew.jpg" in run("analyze", "missing.png", "--demo", code=1)
     assert "Image file not found: missing.png" in run("analyze", "missing.png", code=1)
     assert "Unknown feature: colour" in run(
-        "analyze", "street_dogs.jpg", "--demo", "--features", "colour", code=1
+        "analyze", "waterhole.jpg", "--demo", "--features", "colour", code=1
     )
-    assert "'yaml' is not one of" in run("analyze", "street_dogs.jpg", "--demo", "-f", "yaml", code=2)
-    assert "--query is required" in run("workflow", "archive-search", "invoice_1001.jpg", "--demo", code=2)
+    assert "'yaml' is not one of" in run("analyze", "waterhole.jpg", "--demo", "-f", "yaml", code=2)
+    assert "--query is required" in run("workflow", "archive-search", "restaurant_bill.jpg", "--demo", code=2)
 
 
 @pytest.mark.parametrize(
@@ -116,7 +116,7 @@ def test_unreadable_eval_files_are_explained():
 
 
 def test_the_result_cap_is_noted_without_touching_json():
-    result = runner.invoke(app, ["detect", "street_dogs.jpg", "--demo", "--max-results", "3", "-f", "json"])
+    result = runner.invoke(app, ["detect", "waterhole.jpg", "--demo", "--max-results", "3", "-f", "json"])
     assert len(json.loads(result.stdout)["detection"]["objects"]) == 3
     assert "Stopped at 3 objects" in result.stderr
 
@@ -129,7 +129,7 @@ def test_document_type_reaches_the_cockpit(monkeypatch):
     run("cockpit", "--demo", "--document-type", "receipt", "--screenshot", "c.svg")
     assert seen[0].document_type == "RECEIPT"
     assert "Unknown document type" in run(
-        "document", "invoice_1001.jpg", "--demo", "--document-type", "grocery", code=2
+        "document", "restaurant_bill.jpg", "--demo", "--document-type", "grocery", code=2
     )
 
 

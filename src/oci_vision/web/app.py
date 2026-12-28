@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from oci_vision.core.client import VisionClient, VisionError
 from oci_vision.core.exports import build_json_report_payload
 from oci_vision.core.models import AnalysisReport, parse_features
-from oci_vision.gallery import find_entry, get_gallery_path, load_manifest
+from oci_vision.gallery import COMPARISON, DEFAULT_IMAGE, find_entry, get_gallery_path, load_manifest
 from oci_vision.oracle import search_if_enabled, store_report_if_enabled
 from oci_vision.viewer import STATIC_DIR, build_comparison, build_view, load_truth, render_page
 
@@ -30,8 +30,6 @@ _MAX_JSON_BODY_BYTES = 64 * 1024
 _MULTIPART_OVERHEAD_BYTES = 1024 * 1024
 
 _LINKS = {"inspect": "/", "compare": "/compare", "source": "https://github.com/jasperan/oci-vision-ai"}
-_DEFAULT_IMAGE = "street_dogs.jpg"
-_DEFAULT_COMPARISON = ("invoice_1001.jpg", "invoice_1001_revised.jpg")
 _SECURITY_HEADERS = {
     # The page builds its own DOM from JSON, so no inline script is ever needed here.
     "Content-Security-Policy": (
@@ -252,7 +250,7 @@ def create_app(demo: bool = False, allowed_hosts: Iterable[str] = ()) -> FastAPI
         common = {"assets": "/static/", "links": _LINKS, "upload": not demo}
         if not demo:
             return HTMLResponse(render_page(**common, nav=nav()))
-        name = image or _DEFAULT_IMAGE
+        name = image or DEFAULT_IMAGE
         try:
             report = client.analyze(_gallery_target(name))
         except HTTPException as exc:
@@ -264,7 +262,7 @@ def create_app(demo: bool = False, allowed_hosts: Iterable[str] = ()) -> FastAPI
     @app.get("/compare", response_class=HTMLResponse)
     def compare_page(left: str | None = None, right: str | None = None):
         """Show two images side by side with their differences marked."""
-        left, right = left or _DEFAULT_COMPARISON[0], right or _DEFAULT_COMPARISON[1]
+        left, right = left or COMPARISON[0], right or COMPARISON[1]
         options = load_manifest()["images"]
         pickers = [
             {"name": "left", "label": "Left", "value": left, "options": options},
@@ -302,7 +300,7 @@ def create_app(demo: bool = False, allowed_hosts: Iterable[str] = ()) -> FastAPI
 
     @app.post("/api/analyze")
     def analyze_api(body: AnalyzeRequest):
-        """Analyse a bundled image: ``{"image": "street_dogs.jpg", "features": ["detection"]}``."""
+        """Analyse a bundled image: ``{"image": "waterhole.jpg", "features": ["detection"]}``."""
         target = _gallery_target(body.image)
         try:
             report = client.analyze(target, features=parse_features(body.features))

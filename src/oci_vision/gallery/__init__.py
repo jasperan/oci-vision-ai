@@ -6,6 +6,10 @@ import json
 from functools import lru_cache
 from pathlib import Path
 
+# The photo every example starts with, and the same photo at a quarter of the width.
+DEFAULT_IMAGE = "waterhole.jpg"
+COMPARISON = ("waterhole.jpg", "waterhole_small.jpg")
+
 
 def get_gallery_path() -> Path:
     return Path(__file__).parent

@@ -9,8 +9,8 @@ docker compose -f docker-compose.oracle.yml up -d
 
 export OCI_VISION_ENABLE_ORACLE=1
 export OCI_VISION_ORACLE_USER=system
-oci-vision analyze invoice_1001.jpg --demo
-oci-vision search-runs "INV-1001"
+oci-vision analyze restaurant_bill.jpg --demo
+oci-vision search-runs "misal pav"
 ```
 
 | Variable | Default |

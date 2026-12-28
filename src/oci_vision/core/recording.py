@@ -12,6 +12,19 @@ from oci_vision.core.parsing import PARSERS
 from oci_vision.gallery import get_cached_response, get_gallery_path, load_manifest
 
 
+def describe_source(versions: dict[str, str]) -> str:
+    """Name the service and model behind each feature, such as ``OCI Vision, detection 1.3.557``."""
+    services = {
+        "OCI Vision": {name: v for name, v in versions.items() if name != "document"},
+        "OCI Document Understanding": {name: v for name, v in versions.items() if name == "document"},
+    }
+    return "; ".join(
+        f"{service}, " + ", ".join(f"{name} {version}" for name, version in found.items())
+        for service, found in services.items()
+        if found
+    )
+
+
 def record_fixture(
     *,
     image_path: Path,
@@ -23,7 +36,7 @@ def record_fixture(
 ) -> dict[str, Any]:
     """Store the raw response untouched and register the image in the manifest."""
     # Parse first: a payload that demo mode could not replay must not reach the gallery.
-    version = PARSERS[feature](response_payload).model_version
+    PARSERS[feature](response_payload)
 
     root = Path(gallery_root) if gallery_root is not None else get_gallery_path()
     for folder in ("images", "responses"):
@@ -54,7 +67,17 @@ def record_fixture(
     entry["filename"] = image_path.name
     entry["description"] = description or entry["description"]
     entry["features"] = [name for name in FEATURES if name in {*entry["features"], feature}]
-    entry["provenance"] = {"kind": "recorded", "source": f"OCI Vision, {feature} {version}"}
+    entry["provenance"] = {
+        "kind": "recorded",
+        "source": describe_source(
+            {
+                name: PARSERS[name](
+                    json.loads((root / "responses" / f"{image_id}_{name}.json").read_text(encoding="utf-8"))
+                ).model_version
+                for name in entry["features"]
+            }
+        ),
+    }
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     load_manifest.cache_clear()
