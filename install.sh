@@ -121,7 +121,7 @@ print_done() {
     echo ""
     echo -e "  ${BOLD}Location:${NC}  $INSTALL_DIR"
     echo -e "  ${BOLD}Activate:${NC}  source $INSTALL_DIR/.venv/bin/activate"
-    echo -e "  ${BOLD}Commands:${NC}  oci-vision"
+    echo -e "  ${BOLD}Try:${NC}       oci-vision web --demo"
     echo -e "  ${BOLD}Extras:${NC}    INSTALL_EXTRAS=live bash install.sh  # add OCI live-mode deps"
     echo ""
 }
