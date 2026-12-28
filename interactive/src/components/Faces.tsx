@@ -5,7 +5,7 @@ import { useState } from "react";
 import { PALETTE, bounds, percent, type Box, type Point } from "@/data/vision";
 import { Photo } from "./Photo";
 
-type Face = { name: string; confidence: number; polygon: Point[]; landmarks: { type: string; x: number; y: number }[] };
+type Face = { name: string; confidence: number; quality: number; polygon: Point[]; landmarks: { type: string; x: number; y: number }[] };
 const CROP = 340; // Side of each square cut-out, in photo pixels.
 const EYES = 58; // Distance between the eyes after alignment, in photo pixels.
 
@@ -26,7 +26,7 @@ export function Faces({ image, faces }: { image: StaticImageData; faces: Face[] 
         </ul>
       </div>
       <div className="faces">
-        {faces.map(({ name, confidence, polygon, landmarks }) => {
+        {faces.map(({ name, confidence, quality, polygon, landmarks }) => {
           const [l, t, r, b] = bounds(polygon);
           const cx = (l + r) / 2, cy = (t + b) / 2;
           const region: Box = [cx - CROP / 2 / width, cy - CROP / 2 / height, cx + CROP / 2 / width, cy + CROP / 2 / height];
@@ -49,7 +49,7 @@ export function Faces({ image, faces }: { image: StaticImageData; faces: Face[] 
                   {landmarks.map((point, i) => <circle key={point.type} cx={point.x * width} cy={point.y * height} r={4} fill={PALETTE[i]} />)}
                 </svg>
               </Photo>
-              <p><b>{name}</b> <span className="muted">{percent(confidence)}</span></p>
+              <p><b>{name}</b> <span className="muted">{percent(confidence)}, quality {percent(quality)}</span></p>
               <p className="muted">Head tilted {Math.abs(roll).toFixed(1)}° {roll > 0 ? "clockwise" : "anticlockwise"}, eyes {gap.toFixed(0)} px apart</p>
             </div>
           );

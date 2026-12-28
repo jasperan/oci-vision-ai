@@ -10,13 +10,14 @@ const place = ([l, t, r, b]: Box): CSSProperties =>
   ({ left: `${l * 100}%`, top: `${t * 100}%`, width: `${(r - l) * 100}%`, height: `${(b - t) * 100}%` });
 const clamp = (value: number, low: number, high: number) => Math.min(Math.max(value, low), high);
 
-/** Drag a box over a labelled dog and watch the overlap score. */
+/** Drag a box over a labelled animal and watch the overlap score. */
 export function Overlap({ image, region, target, detected }: {
   image: StaticImageData; region: Box; target: Found; detected: Found;
 }) {
   const [l, t, r, b] = target.box;
   const third = (r - l) / 3;
-  const start: Box = [l + 0.075, t - 0.045, r + 0.075, b - 0.045];
+  const aside = (r - l) * 0.4, up = (b - t) * 0.2;
+  const start: Box = [l + aside, t - up, r + aside, b - up];
   const [box, setBox] = useState<Box>(start);
   const drag = useRef<{ x: number; y: number; box: Box; edges: [boolean, boolean, boolean, boolean] } | null>(null);
 
@@ -71,7 +72,7 @@ export function Overlap({ image, region, target, detected }: {
 
   return (
     <figure className="wide split">
-      <Photo image={image} region={region} alt="The black dog at the front of the pack, with its hand-drawn box and a box you can move."
+      <Photo image={image} region={region} alt="The springbok grazing nearest the camera, with its hand-drawn box and a box you can move."
         marks={[{ id: target.id, polygon: target.polygon, color: "#fff", look: "dashed" }]}>
         {shared && <div className="shared" style={place(shared)} />}
         <button type="button" className="handle" style={place(box)} aria-label="Your box. Arrow keys move it, Shift with arrow keys resizes it."

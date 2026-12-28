@@ -1,21 +1,30 @@
+import manifest from "@/gallery/manifest.json";
 import boardResponse from "@/gallery/responses/departures_board_text.json";
+import billResponse from "@/gallery/responses/restaurant_bill_document.json";
 import facesResponse from "@/gallery/responses/apollo11_crew_faces.json";
-import invoiceResponse from "@/gallery/responses/invoice_1001_document.json";
-import revisedResponse from "@/gallery/responses/invoice_1001_revised_document.json";
-import labelsResponse from "@/gallery/responses/street_dogs_classification.json";
-import objectsResponse from "@/gallery/responses/street_dogs_detection.json";
-import truthFile from "@/gallery/ground_truth/street_dogs_detection.json";
-import { bounds, matchDetections, pennies, points, pounds, type Found, type Point, type Polygon } from "./vision";
+import labelsResponse from "@/gallery/responses/waterhole_classification.json";
+import objectsResponse from "@/gallery/responses/waterhole_detection.json";
+import smallResponse from "@/gallery/responses/waterhole_small_detection.json";
+import truthFile from "@/gallery/ground_truth/waterhole_detection.json";
+import { bounds, hundredths, matchDetections, money, points, type Found, type Point, type Polygon } from "./vision";
+
+type Credit = { author: string; url: string; license: string; license_url?: string; changes: string };
+
+export function photo(id: string): { credit: Credit; source: string } {
+  const { credit, provenance } = manifest.images.find((image) => image.id === id)!;
+  return { credit, source: provenance.source };
+}
 
 const locate = (prefix: string) =>
-  (object: { name: string; confidence: number; bounding_polygon: Polygon }, i: number): Found => {
+  (object: { name: string; confidence?: number; bounding_polygon: Polygon }, i: number): Found => {
     const polygon = points(object.bounding_polygon);
-    return { id: `${prefix}-${i}`, name: object.name, confidence: object.confidence, polygon, box: bounds(polygon) };
+    // Hand labels carry no confidence.
+    return { id: `${prefix}-${i}`, name: object.name, confidence: object.confidence ?? 1, polygon, box: bounds(polygon) };
   };
 
 export const rawObjects = objectsResponse.image_objects;
-export const detectorVersion = objectsResponse.object_detection_model_version;
 export const detections = rawObjects.map(locate("object"));
+export const smallDetections = smallResponse.image_objects.map(locate("small"));
 export const truth = truthFile.objects.map(locate("truth"));
 export const classes = truthFile.evaluated_classes;
 export const matches = matchDetections(detections, truth, classes);
@@ -27,46 +36,65 @@ export const boardLines = boardResponse.image_text.lines.map((line) => ({
 
 export const faces = facesResponse.detected_faces.map((face) => ({
   confidence: face.confidence,
+  quality: face.quality_score,
   polygon: points(face.bounding_polygon),
   landmarks: face.landmarks,
 }));
 
-export type Check = { name: string; working: string; stated: string; computed: string; ok: boolean; evidence: Point[][] };
+/** Something read from the bill. dropped: in the table, but not among the line items. */
+export type Part = { polygon: Point[]; kind: "field" | "item" | "dropped" };
+export type Check = { name: string; working: string; stated: string; computed: string; ok: boolean; evidence: Part[]; note?: string };
 
-function readInvoice(response: typeof invoiceResponse) {
-  const [page] = response.pages;
-  const [table] = page.tables;
-  const header = table.header_rows[0].cells.map((cell) => cell.text);
-  const rows = table.body_rows.map((row) => Object.fromEntries(row.cells.map((cell, i) =>
-    [header[i], { text: cell.text, polygon: points(cell.bounding_polygon) }])));
-  const field = (label: string) => {
-    const { text, confidence, bounding_polygon } = page.document_fields.find((f) => f.field_label.name === label)!.field_value;
-    return { text, confidence, amount: pennies(text), polygon: points(bounding_polygon) };
-  };
-  const subtotal = field("Subtotal"), vat = field("TotalTax"), total = field("InvoiceTotal");
-  const check = (name: string, working: string, stated: number, computed: number, evidence: Point[][]): Check =>
-    ({ name, working, stated: pounds(stated), computed: pounds(computed), ok: stated === computed, evidence });
-  const amounts = rows.map((row) => pennies(row.Amount.text));
-  const lineSum = amounts.reduce((a, b) => a + b, 0);
+/** The bill, which the service reads twice: as a table and as grouped line items. */
+function readBill() {
+  const [page] = billResponse.pages;
+  const read = ({ text, bounding_polygon }: { text: string; bounding_polygon: Polygon }) =>
+    ({ text, amount: hundredths(text), polygon: points(bounding_polygon) });
+
+  const labelled = page.document_fields.filter((field) => field.field_type === "KEY_VALUE").map((field) => ({
+    name: field.field_label!.name,
+    confidence: field.field_label!.confidence,
+    ...read(field.field_value as { text: string; bounding_polygon: Polygon }),
+  }));
+  const [subtotal, total] = ["Subtotal", "Total"].map((name) => labelled.find((field) => field.name === name)!);
+
+  const items = page.document_fields.find((field) => field.field_type === "LINE_ITEM_GROUP")!.field_value.items!.map((item) => {
+    const part = (name: string) => read(item.field_value.items.find((field) => field.field_label.name === name)!.field_value);
+    return { name: part("ItemName"), quantity: part("ItemQuantity"), price: part("ItemPrice"), amount: part("ItemTotalPrice") };
+  });
+
+  // Item rows are the ones with a name, "quantity rate" in one cell, and an amount.
+  const rows = page.tables[0].body_rows.map(({ cells }) => cells.map(read))
+    .filter((cells) => cells.length === 3 && /^\d+ [\d.]+$/.test(cells[1].text));
+  const dropped = rows.filter(([name]) => !items.some((item) => item.name.text === name.text));
+  const droppedParts = dropped.flat().map(({ polygon }): Part => ({ polygon, kind: "dropped" }));
+  const subtotalPart: Part = { polygon: subtotal.polygon, kind: "field" };
+
+  const check = (name: string, working: string, stated: number, computed: number, evidence: Part[], note?: string): Check =>
+    ({ name, working, stated: money(stated), computed: money(computed), ok: stated === computed, evidence, note });
+  const sum = (amounts: number[]) => amounts.reduce((a, b) => a + b, 0);
+  const tableSum = sum(rows.map(([, , amount]) => amount.amount));
+  const itemSum = sum(items.map(({ amount }) => amount.amount));
 
   return {
-    lineSum, subtotal, vat, total,
+    subtotal, total, rows, items, dropped, itemSum,
     marks: [
-      ...page.document_fields.map((f) => ({ polygon: points(f.field_value.bounding_polygon), kind: "field" })),
-      ...[...table.header_rows, ...table.body_rows].flatMap((row) =>
-        row.cells.map((cell) => ({ polygon: points(cell.bounding_polygon), kind: "cell" }))),
+      ...labelled.map(({ polygon }): Part => ({ polygon, kind: "field" })),
+      ...items.flatMap((item) => Object.values(item).map(({ polygon }): Part => ({ polygon, kind: "item" }))),
+      ...droppedParts,
     ],
     checks: [
-      ...rows.map((row, i) => check(row.Description.text, `${row.Qty.text} × ${row["Unit price"].text}`,
-        amounts[i], Number(row.Qty.text) * pennies(row["Unit price"].text),
-        [row.Qty.polygon, row["Unit price"].polygon, row.Amount.polygon])),
-      check("Line items add up to Subtotal", amounts.map(pounds).join(" + "), subtotal.amount, lineSum,
-        [...rows.map((row) => row.Amount.polygon), subtotal.polygon]),
-      check("Subtotal plus VAT is Total Due", `${subtotal.text} + ${vat.text}`, total.amount, subtotal.amount + vat.amount,
-        [subtotal.polygon, vat.polygon, total.polygon]),
+      ...items.map(({ name, quantity, price, amount }) => check(name.text, `${quantity.text} × ${price.text}`,
+        amount.amount, Number(quantity.text) * price.amount,
+        [quantity, price, amount].map(({ polygon }): Part => ({ polygon, kind: "item" })))),
+      check("Table rows add up to the subtotal", rows.map(([, , amount]) => money(amount.amount)).join(" + "),
+        subtotal.amount, tableSum,
+        [...rows.map((row): Part => ({ polygon: row[2].polygon, kind: dropped.includes(row) ? "dropped" : "item" })), subtotalPart]),
+      check("Line items add up to the subtotal", items.map(({ amount }) => money(amount.amount)).join(" + "),
+        subtotal.amount, itemSum, [...droppedParts, subtotalPart],
+        dropped.map(([name, , amount]) => `${name.text}, ${money(amount.amount)}, is in the table but missing from the line items.`).join(" ")),
     ],
   };
 }
 
-export const invoice = readInvoice(invoiceResponse);
-export const revised = readInvoice(revisedResponse as typeof invoiceResponse);
+export const bill = readBill();

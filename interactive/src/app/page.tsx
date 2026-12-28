@@ -1,71 +1,97 @@
 import type { ReactNode } from "react";
+import { Bill } from "@/components/Bill";
 import { Board } from "@/components/Board";
 import { DoubleLabel, type Policy } from "@/components/DoubleLabel";
 import { Faces } from "@/components/Faces";
-import { Invoice } from "@/components/Invoice";
 import { Overlap } from "@/components/Overlap";
 import { Response } from "@/components/Response";
+import { Source } from "@/components/Source";
 import { Threshold } from "@/components/Threshold";
 import crewPhoto from "@/gallery/images/apollo11_crew.jpg";
 import boardPhoto from "@/gallery/images/departures_board.jpg";
-import invoicePhoto from "@/gallery/images/invoice_1001.jpg";
-import revisedPhoto from "@/gallery/images/invoice_1001_revised.jpg";
-import dogsPhoto from "@/gallery/images/street_dogs.jpg";
-import { boardLines, classes, detections, detectorVersion, faces, invoice, matches, photoLabels, rawObjects, revised, truth } from "@/data/gallery";
-import { PALETTE, boxArea, iou, matchDetections, percent, pounds, score, type Box, type Found } from "@/data/vision";
+import billPhoto from "@/gallery/images/restaurant_bill.jpg";
+import waterholePhoto from "@/gallery/images/waterhole.jpg";
+import { bill, boardLines, classes, detections, faces, matches, photoLabels, rawObjects, smallDetections, truth } from "@/data/gallery";
+import { PALETTE, boxArea, iou, matchDetections, money, percent, score, share, type Box, type Found } from "@/data/vision";
 
-// The scan has a white strip down its left edge.
-const DOGS: Box = [0.0118, 0, 1, 1];
+// The top of the photo is empty sky.
+const WATERHOLE: Box = [0, 0.36, 1, 1];
 const WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 
 const SOURCE = "https://github.com/jasperan/oci-vision-ai";
 
 const names = [...new Set(detections.map(({ name }) => name))];
 const colors = Object.fromEntries(names.map((name, i) => [name, PALETTE[i]]));
+const fits = (a: Found, b: Found) => iou(a.box, b.box) >= 0.5;
 
 const all = score(matches, truth.length);
-const bull = detections.find(({ name }) => name === "Bull")!;
-const bear = detections.find(({ name }) => name === "Bear")!;
-const bearDog = detections.find((object) => object !== bear && iou(object.box, bear.box) > 0.5)!;
-const outranked = matches.filter((match) => match.truth && match.prediction.confidence < bull.confidence).length;
-const pastBull = score(matches.filter(({ prediction }) => prediction.confidence > bull.confidence), truth.length);
-const missedCount = truth.length - all.right;
-const byName = (name: string) => matches.filter(({ prediction }) => prediction.name === name);
-const dogs = score(byName("Dog"), truth.filter(({ name }) => name === "Dog").length);
+const elephant = truth.find(({ name }) => name === "Elephant")!;
+const springbok = truth.filter(({ name }) => name === "Deer");
+const camel = detections.find(({ name }) => name === "Camel")!;
+const outranked = matches.filter((match) => match.truth && match.prediction.confidence < camel.confidence).length;
+const pastCamel = score(matches.filter(({ prediction }) => prediction.confidence > camel.confidence), truth.length);
+const worst = Math.min(...matches.map(({ prediction: { confidence } }) =>
+  score(matches.filter(({ prediction }) => prediction.confidence >= confidence), truth.length).precision));
+const deer = score(matches.filter(({ prediction }) => prediction.name === "Deer"), springbok.length);
 const lowest = Math.min(...detections.map(({ confidence }) => confidence));
 
-// An object was located if any box fits it, whatever the label says.
-const located = truth.filter((object) => detections.some(({ box }) => iou(box, object.box) >= 0.5));
+// An animal was located if any box fits it, whatever the label says.
+const located = truth.filter((object) => detections.some((detection) => fits(detection, object)));
+const unseen = truth.filter((object) => !located.includes(object));
+const misnamed = located.filter((object) => !matches.some((match) => match.truth === object));
 const smallestLocated = Math.min(...located.map(({ box }) => boxArea(box)));
-const largestUnseen = Math.max(...truth.filter((object) => !located.includes(object)).map(({ box }) => boxArea(box)));
+const largestUnseen = Math.max(...unseen.map(({ box }) => boxArea(box)));
 
-const front = truth.reduce((a, b) => (a.box[0] < b.box[0] || b.name !== "Dog" || boxArea(b.box) < 0.1 ? a : b));
+const front = truth.reduce((a, b) => (boxArea(b.box) > boxArea(a.box) ? b : a));
 const frontMatch = matches.find((match) => match.truth === front)!;
-const strictness = [0.5, 0.75, 0.9, 0.95].map((minimum) => ({
+const bestFit = Math.max(...matches.filter((match) => match.truth).map((match) => match.iou));
+const strictness = [0.5, 0.75, 0.9].map((minimum) => ({
   minimum, ...score(matchDetections(detections, truth, classes, minimum), truth.length),
 }));
 
+// The pair of boxes that sit on the same animal, higher score first.
+const second = detections.find((object, i) => detections.some((other, j) => j < i && fits(object, other)))!;
+const first = detections.find((object) => object !== second && fits(object, second))!;
 const rescore = (dropped: Found[]) =>
   score(matchDetections(detections.filter((object) => !dropped.includes(object)), truth, classes), truth.length);
 const listed = new Set(photoLabels.map(({ name }) => name));
-const loser = bear.confidence > bearDog.confidence ? bearDog : bear;
-const unlisted = [bear, bearDog].filter(({ name }) => !listed.has(name));
+const unlisted = detections.filter(({ name }) => !listed.has(name));
 const policies: Policy[] = [
-  { name: "Keep both, as returned", dropped: [], scores: all,
-    effect: `${bear.name} counts as wrong and ${bearDog.name} counts as right.` },
-  { name: "Keep the higher score", dropped: [loser.id], scores: rescore([loser]),
-    effect: `${bear.name} wins by ${((bear.confidence - bearDog.confidence) * 100).toFixed(1)} points, so the correct label is the one deleted.` },
-  { name: "Ask the whole-photo labels", dropped: unlisted.map(({ id }) => id), scores: rescore(unlisted),
-    effect: `${unlisted.map(({ name }) => name).join(", ")} is not among the photo’s ${photoLabels.length} labels, so that box goes and the dog stays.` },
+  { name: "Keep every box", dropped: [], scores: all,
+    effect: `${first.name} counts as right, ${second.name} and ${camel.name} as wrong.` },
+  { name: "One box per place, higher score wins", dropped: [second.id], scores: rescore([second]),
+    effect: `${second.name} goes. ${camel.name} stays, because no other box competes with it.` },
+  { name: "Only names the photo labels also list", dropped: unlisted.map(({ id }) => id), scores: rescore(unlisted),
+    effect: `${[...new Set(unlisted.map(({ name }) => name))].join(", ")} all go. Tree was right, and a correct Elephant box would have gone too.` },
 ];
 
 const around = ({ box: [l, t, r, b] }: Found): Box => {
-  const w = 0.17, h = 0.32, x = Math.max((l + r) / 2 - w / 2, 0.012), y = (t + b) / 2 - h / 2;
+  const w = 0.14, h = (w * waterholePhoto.width) / waterholePhoto.height;
+  const x = (l + r) / 2 - w / 2, y = (t + b) / 2 - h / 2;
   return [x, y, x + w, y + h];
 };
 
-const failed = revised.checks.filter(({ ok }) => !ok);
-const withVat = Math.round(revised.lineSum * 1.2);
+// The same photo at two sizes, animal by animal.
+const place = ({ box: [l, , r] }: Found) => {
+  const x = (l + r) / 2;
+  return x < 0.15 ? "far left" : x < 0.4 ? "left" : x < 0.65 ? "centre" : "right";
+};
+const changed = truth
+  .map((animal) => {
+    const [large, small] = [detections, smallDetections].map((objects) => objects.filter((object) => fits(object, animal)));
+    return { animal, large, small };
+  })
+  .filter(({ large, small }) => large.map(({ name }) => name).join() !== small.map(({ name }) => name).join());
+const list = (objects: Found[]) => objects.map(({ name, confidence }) => `${name} ${percent(confidence)}`).join(", ") || "no box";
+
+const lineOf = (text: string) => boardLines.findIndex((line) => line.text === text);
+const thai = lineOf("@3 That"), piedmont = lineOf("PrROnT"), midFlip = lineOf("618");
+const doubtful = boardLines.filter(({ confidence }) => confidence < 0.75).length;
+
+const crew = [...faces].sort((a, b) => a.polygon[0][0] - b.polygon[0][0])
+  .map((face, i) => ({ ...face, name: ["Neil Armstrong", "Michael Collins", "Buzz Aldrin"][i] }));
+
+const [dish, , dishPrice] = bill.dropped[0];
 
 const json = rawObjects.map(({ bounding_polygon, confidence, name }) => [
   "{",
@@ -82,8 +108,6 @@ const json = rawObjects.map(({ bounding_polygon, confidence, name }) => [
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return <section><h2>{title}</h2>{children}</section>;
 }
-
-const StandIn = ({ children }: { children: ReactNode }) => <p className="source">Stand-in data, not an OCI response. {children}</p>;
 
 export default function Page() {
   return (
@@ -102,85 +126,116 @@ export default function Page() {
       <main>
         <h1>How to read a vision API response</h1>
         <p className="lede">
-          OCI Vision returned {detections.length} boxes for this photo of street dogs. It is {percent(bull.confidence)} sure
-          that one of them is a bull.
+          OCI Vision returned {detections.length} boxes for this photo of a waterhole in Namibia. It
+          is {percent(camel.confidence)} sure that the elephant is a camel.
         </p>
-        <Response image={dogsPhoto} region={DOGS} objects={detections} json={json} colors={colors} initial={detections.indexOf(bull)}
-          alt="A pack of dogs running down a sunny street past two parked cars and a white van." />
+        <Response image={waterholePhoto} region={WATERHOLE} objects={detections} json={json} colors={colors} initial={detections.indexOf(camel)}
+          alt="Springbok graze on dry grass in front of a waterhole. An elephant drinks on the far side." />
+        <Source id="waterhole" cropped />
         <p>
           Each result has three parts: a name, a confidence, and a polygon whose corners are fractions of the image width
           and height. There is no fourth part that says whether the result is correct. To find that out, someone has to
           label the photo by hand and compare.
         </p>
         <p>
-          We did. This photo has {truth.length} labelled objects: {truth.filter(({ name }) => name === "Dog").length} dogs,{" "}
-          {truth.filter(({ name }) => name === "Car").length} cars and {truth.filter(({ name }) => name === "Van").length} van.
-          The rest of this page uses them to work out how far to trust the response.
+          We did. We drew a box around every animal at least 75 pixels across and left out the herd at the water. That
+          gives {truth.length} labelled animals: {springbok.length} springbok and {truth.length - springbok.length} elephant.
+          Springbok are antelopes, not deer, but Deer is the closest name the detector returned, so we count it as right. The
+          rest of this page uses these labels to work out how far to trust the response.
         </p>
-        <p className="source">Recorded response from OCI Vision object detection {detectorVersion}. Nothing on this page calls the API.</p>
+        <p className="source">Every response on this page was recorded from OCI. Nothing here calls the API.</p>
 
         <Section title="A box counts when it overlaps enough">
           <p>
             A detected box never lines up exactly with a hand-drawn one, so the comparison needs a tolerance. Intersection
             over union, or IoU, divides the area the two boxes share by the area they cover together. The usual rule is that
-            the class must match and IoU must reach 0.5.
+            the name must match and IoU must reach 0.5.
           </p>
-          <Overlap image={dogsPhoto} region={[0.06, 0.34, 0.56, 1]} target={front} detected={frontMatch.prediction} />
+          <Overlap image={waterholePhoto} region={[0.55, 0.62, 1, 1]} target={front} detected={frontMatch.prediction} />
+          <Source id="waterhole" cropped />
           <p>
             0.5 is stricter than it sounds. Slide a box sideways by a third of its width and it is already there.
-            OCI’s own box for this dog scores {frontMatch.iou.toFixed(2)}, and all {all.right} correct boxes in the photo
-            pass 0.75. Ask for more and the same response looks worse:
+            OCI’s own box for this springbok scores {frontMatch.iou.toFixed(2)}. Raise the minimum to 0.75 and nothing
+            changes. Raise it to 0.9 and the same response looks far worse:
           </p>
           <table className="numbers">
             <thead><tr><th scope="col">Minimum IoU</th><th scope="col">Right</th><th scope="col">Precision</th><th scope="col">Recall</th></tr></thead>
             <tbody>
               {strictness.map(({ minimum, right, precision, recall }) => (
-                <tr key={minimum}><th scope="row">{minimum.toFixed(2)}</th><td>{right}</td><td>{percent(precision, 0)}</td><td>{percent(recall, 0)}</td></tr>
+                <tr key={minimum}><th scope="row">{minimum.toFixed(2)}</th><td>{right}</td><td>{share(precision)}</td><td>{share(recall)}</td></tr>
               ))}
             </tbody>
           </table>
-          <p>A precision figure without its IoU threshold is half a number. Everything below uses 0.5.</p>
-        </Section>
-
-        <Section title={`The bull outranks ${WORDS[outranked]} correct boxes`}>
           <p>
-            Precision is the share of returned boxes that are right. Recall is the share of labelled objects that were found.
-            As returned, precision is {percent(all.precision, 0)} and recall is {percent(all.recall, 0)}. The common fix for a
-            wrong answer is a higher confidence threshold, so try to get rid of the bull.
-          </p>
-          <Threshold image={dogsPhoto} region={DOGS} matches={matches} truth={truth}
-            note={`The lowest score returned is ${percent(lowest)}. The Tree box is left out because trees were not labelled.`} />
-          <p>
-            The threshold has to pass {percent(bull.confidence)}. Precision reaches {percent(pastBull.precision, 0)} there
-            because only {WORDS[pastBull.right]} boxes are left, and recall is down to {percent(pastBull.recall, 0)}. Moving the
-            threshold the other way does not help either: {WORDS[missedCount]} objects were missed before you touched it, and no
-            setting brings them back.
-          </p>
-          <p>
-            Size explains most of what is missing. Every labelled object that fills {percent(smallestLocated)} of the frame or
-            more got a box. Nothing at {percent(largestUnseen)} or below did. The one large animal in the missed row is the dog
-            that was called a bull. When the detector called something Dog it was right every time, {dogs.right} out
-            of {dogs.right + dogs.wrong}, yet it found only {dogs.right} of the {dogs.right + dogs.missed} dogs. This is one
-            photo, so treat it as a way of asking questions and measure on your own images.
+            A precision figure without its IoU threshold is half a number. Everything below uses 0.5. A good fit is not a
+            right answer either: the Camel box fits the elephant at {iou(camel.box, elephant.box).toFixed(2)}, and the best
+            correct box on the page manages {bestFit.toFixed(2)}.
           </p>
         </Section>
 
-        <Section title="One dog, two answers">
+        <Section title={`The camel outranks ${WORDS[outranked]} correct boxes`}>
           <p>
-            The shaggy dog on the left came back twice, as {bear.name} and as {bearDog.name}. The boxes overlap at
-            IoU {iou(bear.box, bearDog.box).toFixed(2)}, so they describe the same animal. Two names on one place is the most
+            Precision is the share of returned boxes that are right. Recall is the share of labelled animals that were found.
+            As returned, precision is {share(all.precision)} and recall is {share(all.recall)}. The common fix for a
+            wrong answer is a higher confidence threshold, so try to get rid of the camel.
+          </p>
+          <Threshold image={waterholePhoto} region={WATERHOLE} matches={matches} truth={truth}
+            note={`The lowest score returned is ${percent(lowest)}, for the tree. It is left out because trees were not labelled.`} />
+          <Source id="waterhole" cropped />
+          <p>
+            The threshold has to pass {percent(camel.confidence)}. Precision reaches {share(pastCamel.precision)} there
+            because only {WORDS[pastCamel.right]} boxes are left, and recall is down to {share(pastCamel.recall)}. On the way
+            up, precision falls as low as {share(worst)}, because correct boxes drop out before the camel does. Moving
+            the threshold the other way does not help either: {WORDS[all.missed]} animals were missed before you touched it, and
+            no setting brings them back.
+          </p>
+          <p>
+            {WORDS[misnamed.length].replace(/^./, (c) => c.toUpperCase())} of the {WORDS[all.missed]} did get a box, under the wrong name: the elephant, and the
+            springbok on the far left that came back as a giraffe. The other {WORDS[unseen.length]} got nothing. Size does not explain
+            it: the largest of them fills {percent(largestUnseen, 2)} of the frame, and the giraffe got its box
+            at {percent(smallestLocated, 2)}. Crowding might. The hand-drawn boxes of all {WORDS[unseen.length]} overlap
+            a neighbour’s, and every animal standing clear got a box.
+          </p>
+          <p>
+            When the detector said Deer it was right every time, {deer.right} out of {deer.right + deer.wrong}, yet it found
+            only {deer.right} of the {springbok.length} springbok. This is one photo, so treat it as a way of asking questions and
+            measure on your own images.
+          </p>
+        </Section>
+
+        <Section title="Two names for one animal">
+          <p>
+            One springbok came back twice, as {first.name} and as {second.name}. The boxes overlap at
+            IoU {iou(first.box, second.box).toFixed(2)}, so they describe the same animal. Two names on one place is the most
             useful warning in this response, because you can spot it without any labels.
             The inspector lists it under “Worth a second look”.
           </p>
-          <DoubleLabel image={dogsPhoto} colors={colors} policies={policies} views={[
-            { region: around(bear), objects: [bear, bearDog], alt: "A shaggy tan dog running, boxed twice.", caption: "Two boxes that disagree." },
-            { region: around(bull), objects: [bull], alt: "A short-haired tan dog running away from the camera.", caption: "One box, and nothing to contradict it." },
+          <DoubleLabel image={waterholePhoto} colors={colors} policies={policies} views={[
+            { region: around(first), objects: [first, second], alt: "A springbok grazing, boxed twice.", caption: "Two boxes, one on top of the other." },
+            { region: around(camel), objects: [camel], alt: "An elephant drinking at the edge of the water.", caption: "One box, and nothing to contradict it." },
           ]} />
+          <Source id="waterhole" cropped />
           <p>
-            A second opinion works as a tie-break and fails as a filter. The photo labels leave out Bear and Bull, but they
-            also leave out Car and Van, which are plainly there. The bull has no rival box, so nothing in the response
-            flags it. That one needs a person, or a rule that rejects classes you never expect on a street.
+            The photo labels are a second opinion from a different model. Its top label is {photoLabels[0].name},
+            at {percent(photoLabels[0].confidence)}: the right name for most of these animals, and one the detector never used. Its{" "}
+            {WORDS[photoLabels.length]} labels include neither Camel nor Elephant, so it can cast doubt on the camel but cannot
+            correct it.
           </p>
+          <p>
+            You can also ask the same model again. We shrank the photo from 2048 to 512 pixels wide, which changes little for
+            a person looking at it. These animals got a different answer:
+          </p>
+          <table>
+            <thead><tr><th scope="col">Animal</th><th scope="col">2048 px</th><th scope="col">512 px</th></tr></thead>
+            <tbody>
+              {changed.map(({ animal, large, small }) => (
+                <tr key={animal.id}>
+                  <th scope="row">{animal === elephant ? "Elephant" : `Springbok, ${place(animal)}`}</th><td>{list(large)}</td><td>{list(small)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p>An answer that changes when the scene did not is one to check by eye.</p>
         </Section>
 
         <Section title="Text comes back as four corners">
@@ -189,12 +244,22 @@ export default function Page() {
             the slant and the perspective. Collapse them to an upright rectangle and that is lost, along with the option of
             straightening the text before you read or display it.
           </p>
-          <Board image={boardPhoto} lines={boardLines} initial={0} />
+          <Board image={boardPhoto} region={[0, 0.17, 0.84, 1]} lines={boardLines} initial={0} stops={[
+            { name: "Thai logo", line: thai }, { name: "Piedmont logo", line: piedmont }, { name: "Row mid-flip", line: midFlip },
+          ]} />
+          <Source id="departures_board" />
           <p>
             Multiply x by the image width and y by the height before measuring anything. The numbers are fractions of two
             different lengths, so angles and aspect ratios taken straight from them are wrong unless the image is square.
           </p>
-          <StandIn>We rendered this board, so the text and polygons are exact. The confidences come from RapidOCR.</StandIn>
+          <p>
+            Confidence is a better guide here than it was for the elephant. All {WORDS[doubtful]} lines that score under 75% are
+            misread, mostly airline logos and small print. The Thai logo came back
+            as <code>{boardLines[thai].text}</code> at {percent(boardLines[thai].confidence)} and Piedmont
+            as <code>{boardLines[piedmont].text}</code> at {percent(boardLines[piedmont].confidence)}. It still lets some through.
+            One row was changing when the photo was taken, and all that came back of it
+            is <code>{boardLines[midFlip].text}</code>, at {percent(boardLines[midFlip].confidence)}.
+          </p>
         </Section>
 
         <Section title="A face is a box and five points">
@@ -202,41 +267,47 @@ export default function Page() {
             The box says where a face is. The landmarks say how it is turned: the line between the eyes gives the tilt of the
             head and the scale of the face, which is enough to line up a set of portraits.
           </p>
-          <Faces image={crewPhoto} faces={faces.map((face, i) => ({ ...face, name: ["Neil Armstrong", "Michael Collins", "Buzz Aldrin"][i] }))} />
+          <Faces image={crewPhoto} faces={crew} />
+          <Source id="apollo11_crew" />
           <p>
             The names are ours, from the tags on the suits. Face detection finds faces and does not say whose they are. Also
             check which side “left” means: here <code>LEFT_EYE</code> is the eye on the left of the picture, which is the
             person’s right.
           </p>
-          <StandIn>Boxes and landmarks come from OpenCV YuNet. NASA photo S69-31739, public domain.</StandIn>
+          <p>
+            Each face has two scores. Confidence is about whether this is a face at all, and quality is about how good the
+            picture of it is. They need not agree, so do not use one for the other.
+          </p>
         </Section>
 
-        <Section title="Read correctly, added up wrong">
+        <Section title="The bill is right, the reading is not">
           <p>
-            This invoice was revised from {invoice.checks[0].working.split(" ")[0]} lenses
-            to {revised.checks[0].working.split(" ")[0]} and the totals were never updated. The subtotal reads{" "}
-            {revised.subtotal.text} with {percent(revised.subtotal.confidence)} confidence, and that is what the page says.
-            The line items come to {pounds(revised.lineSum)}.
+            This restaurant bill lists {WORDS[bill.rows.length]} dishes and drinks, and they add up to its subtotal
+            of {bill.subtotal.text}. OCI Document Understanding returns them twice, as a table and as line items ready for a
+            program to use. The table is complete. The line items come to {money(bill.itemSum)}.
           </p>
-          <Invoice versions={[
-            { name: "Original", image: invoicePhoto, alt: "The original invoice, with two survey lenses.", marks: invoice.marks, checks: invoice.checks },
-            { name: "Revised", image: revisedPhoto, alt: "The revised invoice, with three survey lenses and the old totals.", marks: revised.marks, checks: revised.checks },
-          ]} />
+          <Bill image={billPhoto} region={[0.14, 0.16, 0.92, 0.82]} marks={bill.marks} checks={bill.checks}
+            alt="A printed restaurant bill held over a table: five items, a subtotal, two taxes and a total." />
+          <Source id="restaurant_bill" cropped />
           <p>
-            Confidence covers the reading. Whether the document makes sense is a separate check, and it has to be the right
-            one: {revised.checks.length - failed.length} of the {revised.checks.length} sums pass, including subtotal plus VAT,
-            because the old totals still agree with each other. With VAT at 20% the total should be {pounds(withVat)},
-            and the page asks for {revised.total.text}.
+            The {dish.text.toLowerCase()}, at {money(dishPrice.amount)}, never became a line item. No score warns you: the {WORDS[bill.items.length]} items
+            that did come back have high confidence, and a missing one has none. Adding up the amounts finds the gap, and
+            comparing the two readings names the dish.
           </p>
-          <StandIn>We rendered both invoices, so the text and polygons are exact. The confidences come from RapidOCR.</StandIn>
+          <p>
+            A check has to know what it is missing, too. The total is {money(bill.total.amount - bill.subtotal.amount)} more than
+            the subtotal, and the bill explains it with two printed taxes. The response has them as lines of text but not as
+            fields, so a script that compared only the fields would accuse a correct bill. That sum is left out here.
+          </p>
         </Section>
 
         <Section title="Check the numbers">
           <p>
-            Open the same photo in the <a href="../">inspector</a> or <a href="../compare.html">compare the two invoices</a>. In
-            a checkout of the repository, these commands print the scores and sums used here, with no OCI account:
+            Open the same photos in the <a href="../">inspector</a> or <a href="../compare.html">compare the two sizes of the
+            waterhole</a>. In a checkout of the repository, these commands print the scores, differences and sums used here, with
+            no OCI account:
           </p>
-          <pre tabIndex={0}>{"oci-vision eval --demo\noci-vision workflow receipt invoice_1001_revised.jpg --demo"}</pre>
+          <pre tabIndex={0}>{"oci-vision eval --demo\noci-vision compare waterhole.jpg waterhole_small.jpg --demo\noci-vision workflow receipt restaurant_bill.jpg --demo"}</pre>
         </Section>
       </main>
     </>

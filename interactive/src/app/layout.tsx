@@ -14,7 +14,7 @@ const mono = localFont({ variable: "--mono", src: "../gallery/fonts/plex-mono-40
 
 const title = "How to read a vision API response";
 const description =
-  "Confidence, IoU, precision and recall, polygons, landmarks and invoice sums, worked through on the data bundled with OCI Vision AI.";
+  "Confidence, IoU, precision and recall, polygons, landmarks and the sums on a bill, worked through on real photos and recorded OCI responses.";
 
 export const metadata: Metadata = {
   title: `${title} · OCI Vision`,

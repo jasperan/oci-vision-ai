@@ -2,12 +2,13 @@
 
 import type { StaticImageData } from "next/image";
 import { useState, type CSSProperties } from "react";
-import { percent, score, type Box, type Found, type Match } from "@/data/vision";
+import { iou, percent, score, share, type Box, type Found, type Match } from "@/data/vision";
 import { Photo, type Mark } from "./Photo";
 
-const LOW = 0.75, HIGH = 0.982;
+// Every score in this response lies in this range, and the highest cut still keeps one box.
+const LOW = 0.8, HIGH = 0.902;
 const x = (value: number) => ((value - LOW) / (HIGH - LOW)) * 100;
-const SCALE_STOPS = [0.75, 0.8, 0.85, 0.9, 0.95];
+const SCALE_STOPS = [0.8, 0.82, 0.84, 0.86, 0.88, 0.9];
 
 /** One cut-out per labelled object, all at the same scale. */
 function Cutouts({ image, objects }: { image: StaticImageData; objects: Found[] }) {
@@ -37,6 +38,12 @@ export function Threshold({ image, region, matches, truth, note }: {
   const bySize = [...truth].sort((a, b) => size(b) - size(a));
   const found = bySize.filter(({ id }) => foundIds.has(id));
   const missed = bySize.filter(({ id }) => !foundIds.has(id));
+  const boxed = (object: Found) => kept.some(({ prediction }) => iou(prediction.box, object.box) >= 0.5);
+  const rows = [
+    { name: "Found", objects: found },
+    { name: "Missed, boxed under a wrong name", objects: missed.filter(boxed) },
+    { name: "Missed, no box", objects: missed.filter((object) => !boxed(object)) },
+  ];
 
   const marks: Mark[] = [
     ...missed.map(({ id, polygon }): Mark => ({ id, polygon, color: "#fff", look: "dashed" })),
@@ -67,11 +74,11 @@ export function Threshold({ image, region, matches, truth, note }: {
     <>
       <figure className="wide split">
         <Photo image={image} region={region} marks={marks}
-          alt={`The street dogs photo. ${now.right} boxes are right, ${now.wrong} wrong, and ${now.missed} labelled objects were missed.`} />
+          alt={`The waterhole photo. ${now.right} boxes are right, ${now.wrong} wrong, and ${now.missed} labelled animals were missed.`} />
         <div className="panel">
           <dl className="scores">
-            <div><dt>Precision</dt><dd>{percent(now.precision, 0)}</dd></div>
-            <div><dt>Recall</dt><dd>{percent(now.recall, 0)}</dd></div>
+            <div><dt>Precision</dt><dd>{share(now.precision)}</dd></div>
+            <div><dt>Recall</dt><dd>{share(now.recall)}</dd></div>
             <div><dt>F1</dt><dd>{now.f1.toFixed(2)}</dd></div>
           </dl>
           <p className="key" role="status">
@@ -94,7 +101,7 @@ export function Threshold({ image, region, matches, truth, note }: {
             ))}
           </div>
           <input type="range" min={LOW * 100} max={(HIGH * 100).toFixed(1)} step={0.1} value={(cut * 100).toFixed(1)} aria-label="Minimum confidence"
-            aria-valuetext={`${percent(cut)}. Precision ${percent(now.precision, 0)}, recall ${percent(now.recall, 0)}`}
+            aria-valuetext={`${percent(cut)}. Precision ${share(now.precision)}, recall ${share(now.recall)}`}
             onChange={(event) => setCut(Number(event.target.value) / 100)} />
           <div className="axis" aria-hidden="true">
             {SCALE_STOPS.map((stop) => <span key={stop} style={{ left: `${x(stop)}%` }}>{percent(stop, 0)}</span>)}
@@ -104,9 +111,10 @@ export function Threshold({ image, region, matches, truth, note }: {
         </div>
       </figure>
       <figure className="wide sheet">
-        <div><h3>Found, {found.length}</h3><Cutouts image={image} objects={found} /></div>
-        <div><h3>Missed, {missed.length}</h3><Cutouts image={image} objects={missed} /></div>
-        <figcaption>Every labelled object cut out of the photo at the same scale, largest first. Move the threshold and objects change rows.</figcaption>
+        {rows.map(({ name, objects }) => (
+          <div key={name}><h3>{name}: {objects.length}</h3><Cutouts image={image} objects={objects} /></div>
+        ))}
+        <figcaption>Every labelled animal cut out of the photo at the same scale, largest first. Move the threshold and animals change rows.</figcaption>
       </figure>
     </>
   );

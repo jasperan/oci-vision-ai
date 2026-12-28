@@ -10,6 +10,8 @@ export type Scores = { right: number; wrong: number; missed: number; precision: 
 export const PALETTE = ["#ffd23f", "#4cc9f0", "#ff7ab6", "#8ce99a", "#ff9f5a", "#c0a6ff", "#5eead4", "#f1f0ea"];
 
 export const percent = (value: number, digits = 1) => `${(value * 100).toFixed(digits)}%`;
+/** A score: 62.5%, but 100% without the empty decimal. */
+export const share = (value: number) => percent(value).replace(".0%", "%");
 
 export const points = (polygon: Polygon): Point[] => polygon.normalized_vertices.map(({ x, y }) => [x, y]);
 
@@ -94,6 +96,6 @@ export function rectify(quad: Point[], w: number, h: number): number[] {
   return [a, d, g, b, e, i, c, f, 1];
 }
 
-/** Whole pennies, so sums are exact. */
-export const pennies = (text: string) => Math.round(Number(text.replace(/[^\d.]/g, "")) * 100);
-export const pounds = (value: number) => `£${(value / 100).toLocaleString("en-GB", { minimumFractionDigits: 2 })}`;
+/** Whole hundredths, so sums are exact. */
+export const hundredths = (text: string) => Math.round(Number(text.replace(/[^\d.]/g, "")) * 100);
+export const money = (value: number) => (value / 100).toLocaleString("en-GB", { minimumFractionDigits: 2 });

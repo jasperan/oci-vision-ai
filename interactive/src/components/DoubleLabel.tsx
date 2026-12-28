@@ -2,12 +2,12 @@
 
 import type { StaticImageData } from "next/image";
 import { useState } from "react";
-import { percent, type Box, type Found, type Scores } from "@/data/vision";
+import { percent, share, type Box, type Found, type Scores } from "@/data/vision";
 import { Photo } from "./Photo";
 
 export type Policy = { name: string; effect: string; dropped: string[]; scores: Scores };
 
-/** The two mislabelled dogs side by side, and what each clean-up rule does to the scores. */
+/** Two mislabelled animals side by side, and what each clean-up rule does to the scores. */
 export function DoubleLabel({ image, views, colors, policies }: {
   image: StaticImageData; views: { region: Box; objects: Found[]; alt: string; caption: string }[];
   colors: Record<string, string>; policies: Policy[];
@@ -32,14 +32,14 @@ export function DoubleLabel({ image, views, colors, policies }: {
       ))}
       <div className="panel">
         <fieldset className="choices">
-          <legend>When two boxes share a place</legend>
+          <legend>Clean-up rule</legend>
           {policies.map(({ name }, i) => (
             <label key={name}><input type="radio" name="policy" checked={i === chosen} onChange={() => choose(i)} />{name}</label>
           ))}
         </fieldset>
         <dl className="scores">
-          <div><dt>Precision</dt><dd>{percent(policies[chosen].scores.precision, 0)}</dd></div>
-          <div><dt>Recall</dt><dd>{percent(policies[chosen].scores.recall, 0)}</dd></div>
+          <div><dt>Precision</dt><dd>{share(policies[chosen].scores.precision)}</dd></div>
+          <div><dt>Recall</dt><dd>{share(policies[chosen].scores.recall)}</dd></div>
           <div><dt>F1</dt><dd>{policies[chosen].scores.f1.toFixed(2)}</dd></div>
         </dl>
         <p role="status">{policies[chosen].effect}</p>
