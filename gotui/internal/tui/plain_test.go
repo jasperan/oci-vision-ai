@@ -20,12 +20,12 @@ func runPlan(t *testing.T, plan cli.Plan, exec Executor, json bool) (string, err
 }
 
 func TestPlainReportIsBareText(t *testing.T) {
-	plan := cli.Plan{Action: cli.ActionAnalyze, Image: "street_dogs.jpg", Demo: true}
-	out, err := runPlan(t, plan, &stubExec{raw: fixture(t, "analysis_street_dogs.json")}, false)
+	plan := cli.Plan{Action: cli.ActionAnalyze, Image: "waterhole.jpg", Demo: true}
+	out, err := runPlan(t, plan, &stubExec{raw: fixture(t, "analysis_waterhole.json")}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	contains(t, out, "street_dogs.jpg  recorded OCI response", "One box, two labels: Bear 90.8% and Dog 89.8%", "Bull", "95.5%")
+	contains(t, out, "waterhole.jpg  recorded OCI response", "One box, two labels: Deer 90.3% and Giraffe 81.5%", "Camel", "89.2%")
 	// Colour codes, swatches and bars are noise in a pipe and to a screen reader.
 	for _, decoration := range []string{"\x1b", "■", "━", "…"} {
 		if strings.Contains(out, decoration) {
@@ -41,7 +41,7 @@ func TestPlainReportIsBareText(t *testing.T) {
 
 func TestJSONIsTheCLIsDocument(t *testing.T) {
 	raw := fixture(t, "workflow_receipt.json")
-	plan := cli.Plan{Action: cli.ActionWorkflow, Workflow: "receipt", Image: "invoice_1001_revised.jpg", Demo: true}
+	plan := cli.Plan{Action: cli.ActionWorkflow, Workflow: "receipt", Image: "restaurant_bill.jpg", Demo: true}
 	out, err := runPlan(t, plan, &stubExec{raw: raw}, true)
 	if err != nil {
 		t.Fatal(err)
@@ -52,11 +52,11 @@ func TestJSONIsTheCLIsDocument(t *testing.T) {
 }
 
 func TestPassthroughKeepsTheCLIsText(t *testing.T) {
-	out, err := runPlan(t, cli.Plan{Action: cli.ActionGallery}, &stubExec{raw: []byte("\n\x1b[1mstreet_dogs.jpg\x1b[0m\n  Running dogs\n\n")}, false)
+	out, err := runPlan(t, cli.Plan{Action: cli.ActionGallery}, &stubExec{raw: []byte("\n\x1b[1mwaterhole.jpg\x1b[0m\n  Springbok\n\n")}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out != "street_dogs.jpg\n  Running dogs\n" {
+	if out != "waterhole.jpg\n  Springbok\n" {
 		t.Errorf("out = %q", out)
 	}
 }

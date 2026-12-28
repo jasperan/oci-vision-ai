@@ -186,13 +186,13 @@ func (a CompareAnswers) Validate() error {
 	return run.ValidateFeatureNames(a.Features)
 }
 
-// CompareDefaults starts from the first two images with the same features, since
-// images with nothing in common have nothing to compare.
+// CompareDefaults starts from the first two images that share a feature, since images
+// with nothing in common have nothing to compare.
 func CompareDefaults(demo bool, entries []gallery.Entry) CompareAnswers {
 	answers := CompareAnswers{Demo: demo}
 	for i, left := range entries {
 		for _, right := range entries[i+1:] {
-			if slices.Equal(left.Features, right.Features) {
+			if left.Has(right.Features...) {
 				answers.Left, answers.Right = left.Filename, right.Filename
 				return answers
 			}
@@ -222,8 +222,8 @@ func CompareForm(answers *CompareAnswers, entries []gallery.Entry) *huh.Form {
 // WorkflowAnswers are the workflow form's values.
 type WorkflowAnswers struct {
 	Kind         string
-	Asset        string // Picked file name, or several separated by commas.
-	ImagePath    string
+	Asset        string // Picked file name.
+	ImagePath    string // Typed path, or several separated by commas.
 	Query        string
 	DocumentType string // Used by receipt.
 	Demo         bool
@@ -249,23 +249,15 @@ var workflowFeatures = map[string][]string{
 	"archive-search": {"document"},
 }
 
-// workflowImages offers only the bundled images a workflow can use. A search starts
-// with all of them at once.
+// workflowImages offers only the bundled images a workflow can use.
 func workflowImages(kind string, entries []gallery.Entry) []huh.Option[string] {
 	var usable []gallery.Entry
-	var names []string
 	for _, entry := range entries {
 		if entry.Has(workflowFeatures[kind]...) {
 			usable = append(usable, entry)
-			names = append(names, entry.Filename)
 		}
 	}
-	options := ImageOptions(usable)
-	if kind == "archive-search" && len(names) > 1 {
-		all := huh.NewOption("All bundled documents", strings.Join(names, ","))
-		options = append([]huh.Option[string]{all}, options...)
-	}
-	return options
+	return ImageOptions(usable)
 }
 
 // WorkflowDefaults starts with the first workflow and an image it can use.
@@ -283,7 +275,7 @@ func WorkflowForm(answers *WorkflowAnswers, entries []gallery.Entry) *huh.Form {
 		huh.NewSelect[string]().
 			Title("Workflow").
 			Options(
-				huh.NewOption("Receipt: read an invoice and check its arithmetic", "receipt"),
+				huh.NewOption("Receipt: read a bill and check its arithmetic", "receipt"),
 				huh.NewOption("Shelf: count objects and flag doubtful ones", "shelf"),
 				huh.NewOption("Inspection: labels, objects and text together", "inspection"),
 				huh.NewOption("Archive search: find a term across documents", "archive-search"),
@@ -307,7 +299,7 @@ func WorkflowForm(answers *WorkflowAnswers, entries []gallery.Entry) *huh.Form {
 
 	return themed(append(fields,
 		pathField("image path", havePicker, &answers.ImagePath),
-		input("Search term", "Archive search only, for example INV-1001.", &answers.Query),
+		input("Search term", "Archive search only, for example rice.", &answers.Query),
 		input("Document type", "Receipt only: invoice, receipt and others. Empty means invoice.", &answers.DocumentType),
 		modeField(&answers.Demo),
 	)...)

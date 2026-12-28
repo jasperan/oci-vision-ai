@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jasperan/oci-vision-ai/gotui/internal/gallery"
@@ -23,7 +24,8 @@ const (
 	kindAnalysis   = "analysis"
 	kindComparison = "comparison"
 	kindShowcase   = "showcase"
-	kindGallery    = "gallery"
+	kindGallery    = "gallery"  // The CLI's own list.
+	kindManifest   = "manifest" // The same list, drawn from the manifest without a call.
 	kindConfig     = "config"
 )
 
@@ -39,29 +41,29 @@ type request struct {
 // passthrough reports whether the CLI prints this kind for people, not as JSON.
 func (r request) passthrough() bool { return r.kind == kindGallery || r.kind == kindConfig }
 
-// source says where the numbers came from. Only one bundled image is a real OCI
-// response, and the others must never pass for one.
+// source says where the numbers came from. Every bundled image has a recorded OCI
+// response. Nothing is claimed for an image that is not in the gallery.
 func (r request) source(entries []gallery.Entry) string {
 	if !r.demo {
 		return "live"
 	}
-	note := ""
 	for _, image := range r.images {
-		entry, ok := gallery.Find(entries, image)
-		if !ok {
+		if _, ok := gallery.Find(entries, image); !ok {
 			return "demo data"
 		}
-		if note = entry.Provenance.Note(); entry.Provenance.Kind != "recorded" {
-			break
-		}
 	}
-	return note
+	return recorded
 }
+
+const recorded = "recorded OCI response"
 
 // render turns finished CLI output into text for the page.
 func (p page) render(req request, raw []byte, entries []gallery.Entry) (string, error) {
 	if req.passthrough() {
 		return strings.Trim(stripANSI(string(raw)), "\n"), nil
+	}
+	if req.kind == kindManifest {
+		return p.gallery(entries), nil
 	}
 	data, err := extractJSON(raw)
 	if err != nil {
@@ -109,6 +111,26 @@ func (p page) render(req request, raw []byte, entries []gallery.Entry) (string, 
 		heading = p.heading(title, "") + "\n" + paint(p.muted(), ansi.Truncate(source, p.width, "…"))
 	}
 	return heading + "\n\n" + strings.Join(sections, "\n\n"), nil
+}
+
+// gallery lists the bundled images. The author and the license link to their pages in
+// terminals that support it.
+func (p page) gallery(entries []gallery.Entry) string {
+	link := func(text, url string) string {
+		style := lipgloss.NewStyle().Foreground(huhstyle.Muted)
+		if url != "" {
+			style = style.Hyperlink(url)
+		}
+		return style.Render(text)
+	}
+	comma := paint(p.muted(), ", ")
+	out := make([]string, len(entries))
+	for i, entry := range entries {
+		credit := paint(p.muted(), "Photo: ") + link(entry.Credit.Author, entry.Credit.URL) + comma +
+			link(entry.Credit.License, entry.Credit.LicenseURL) + comma + paint(p.muted(), entry.Credit.Changes)
+		out[i] = p.section(entry.Filename, strings.Join(entry.Features, ", "), p.lines([]string{entry.Description, credit}))
+	}
+	return strings.Join(out, "\n\n")
 }
 
 func (p page) analysis(a report.Analysis) []string {
@@ -233,8 +255,8 @@ func (p page) document(document *report.Document) []string {
 		note := fmt.Sprintf("%d × %d", table.RowCount, table.ColumnCount)
 		out = append(out, p.section("Table", note, p.grid(table.HeaderRows, table.BodyRows)))
 	}
-	// Tables hold the same lines when the service returns both.
-	if len(document.Tables) == 0 && len(document.LineItems) > 0 {
+	// The service reads these apart from the tables, and the two can disagree.
+	if len(document.LineItems) > 0 {
 		out = append(out, p.lineItems(document.LineItems))
 	}
 	return out
@@ -318,12 +340,15 @@ func (p page) comparison(c report.Comparison) []string {
 		}
 		rows = append(rows, cells)
 	}
-	add("detection", "Objects", cell{}, c.Left.ObjectCount, c.Right.ObjectCount)
-	for _, pair := range append(slices.Clone(c.Left.ObjectCounts), c.Right.ObjectCounts...) {
-		if colors.add(pair.Key) {
-			left, _ := c.Left.ObjectCounts.Get(pair.Key)
-			right, _ := c.Right.ObjectCounts.Get(pair.Key)
-			add("detection", pair.Key, p.swatch(colors.of(pair.Key)), left, right)
+	// Changes place by place say more than counts, which hide a swapped label.
+	if len(c.ObjectChanges) == 0 {
+		add("detection", "Objects", cell{}, c.Left.ObjectCount, c.Right.ObjectCount)
+		for _, pair := range append(slices.Clone(c.Left.ObjectCounts), c.Right.ObjectCounts...) {
+			if colors.add(pair.Key) {
+				left, _ := c.Left.ObjectCounts.Get(pair.Key)
+				right, _ := c.Right.ObjectCounts.Get(pair.Key)
+				add("detection", pair.Key, p.swatch(colors.of(pair.Key)), left, right)
+			}
 		}
 	}
 	add("text", "Text lines", cell{}, c.Left.OCRLineCount, c.Right.OCRLineCount)
@@ -344,10 +369,13 @@ func (p page) differences(c report.Comparison) string {
 	}
 
 	for _, change := range c.TableChanges {
-		add(cellName(change), orAbsent(change.Left), orAbsent(change.Right))
+		add(cellName(change), or(change.Left, "absent"), or(change.Right, "absent"))
 	}
 	for _, change := range c.FieldChanges {
-		add(change.Title, orAbsent(change.Left), orAbsent(change.Right))
+		add(change.Title, or(change.Left, "absent"), or(change.Right, "absent"))
+	}
+	for _, change := range c.ObjectChanges {
+		add(capitalized(change.Where), or(change.Left, "nothing"), or(change.Right, "nothing"))
 	}
 	// Without the feature on both sides, a label was not looked for, not lost.
 	if c.TopLabel.Changed && slices.Contains(c.SharedFeatures, "classification") {
@@ -376,23 +404,32 @@ func cellName(change report.TableChange) string {
 	return name
 }
 
-func orAbsent(value *string) string {
+// or is the value, or a word for a side that has none.
+func or(value *string, missing string) string {
 	if value == nil {
-		return "absent"
+		return missing
 	}
 	return *value
+}
+
+// capitalized starts a place name such as "bottom left" with a capital.
+func capitalized(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 func (p page) showcase(s report.Showcase) []string {
 	var out []string
 	for _, item := range s.Gallery {
-		out = append(out, p.section(item.Filename, item.Provenance.Note(), p.lines(item.Insights)))
+		out = append(out, p.section(item.Filename, recorded, p.lines(item.Insights)))
 		if item.Evaluation != nil {
 			out = append(out, p.evaluation(item.Evaluation))
 		}
 	}
 	if s.Comparison.LeftImage != "" {
-		out = append(out, p.section("What changed between the invoices", "", p.differences(s.Comparison)))
+		out = append(out, p.section("What changed when the photo was shrunk", "", p.differences(s.Comparison)))
 	}
 	if len(s.Workflows.Receipt.Checks) > 0 {
 		out = append(out, p.arithmetic(s.Workflows.Receipt))
@@ -403,7 +440,7 @@ func (p page) showcase(s report.Showcase) []string {
 func (p page) evaluation(e *report.Evaluation) string {
 	truth := e.TruePositives + e.FalseNegatives
 	lines := []string{
-		fmt.Sprintf("Precision %s, recall %s, F1 %s", score("%.0f%%", e.Precision, 100), score("%.0f%%", e.Recall, 100), score("%.2f", e.F1, 1)),
+		fmt.Sprintf("Precision %s, recall %s, F1 %s", score("%.1f%%", e.Precision, 100), score("%.1f%%", e.Recall, 100), score("%.2f", e.F1, 1)),
 		strings.Join([]string{
 			paint(p.ink(huhstyle.Right), fmt.Sprintf("%d right", e.TruePositives)),
 			paint(p.ink(huhstyle.Wrong), fmt.Sprintf("%d wrong", e.FalsePositives)),
@@ -449,18 +486,24 @@ func (p page) workflow(kind string, data []byte) ([]string, error) {
 }
 
 func (p page) receipt(r report.Receipt) []string {
-	failed := map[string]bool{}
+	checked, failed := map[string]int{}, map[string]int{}
 	for _, check := range r.Checks {
-		if !check.OK && check.Field != "" {
-			failed[check.Field] = true
+		checked[check.Field]++
+		if !check.OK {
+			failed[check.Field]++
 		}
 	}
 
 	fields := make([][]cell, len(r.Fields))
 	for i, field := range r.Fields {
 		fields[i] = []cell{p.swatch(huhstyle.Field), {text: report.SplitWords(field.Key), paint: p.muted()}, {text: field.Value}}
-		if failed[field.Key] {
-			fields[i][2] = cell{text: field.Value + ", fails its check", paint: p.ink(huhstyle.Wrong)}
+		// A field that passes one check and fails another is probably not the wrong part.
+		if n, of := failed[field.Key], checked[field.Key]; n > 0 {
+			verdict := ", fails its check"
+			if of > 1 {
+				verdict = fmt.Sprintf(", fails %d of %d checks", n, of)
+			}
+			fields[i][2] = cell{text: field.Value + verdict, paint: p.ink(huhstyle.Wrong)}
 		}
 	}
 	out := []string{
@@ -491,10 +534,13 @@ func (p page) lineItems(items []report.Ordered[string]) string {
 			body[i][column], _ = item.Get(name)
 		}
 	}
+	for column, name := range header {
+		header[column] = report.SplitWords(name) // The service's keys, such as ItemName.
+	}
 	return p.section("Line items", strconv.Itoa(len(items)), p.grid(header, body))
 }
 
-// arithmetic lists the recomputed sums, failures first.
+// arithmetic lists the recomputed sums, failures first, each with what explains it.
 func (p page) arithmetic(r report.Receipt) string {
 	if r.Reconciled == nil {
 		return p.section("Arithmetic", "", "Nothing to check: no amounts were found.")
@@ -528,9 +574,19 @@ func (p page) arithmetic(r report.Receipt) string {
 	}
 	note := fmt.Sprintf("adds up, %s passed", count(len(checks), "check"))
 	if failures > 0 {
-		note = fmt.Sprintf("does not add up, %d of %s failed", failures, count(len(checks), "check"))
+		note = fmt.Sprintf("%d of %s failed", failures, count(len(checks), "check"))
 	}
-	return p.section("Arithmetic", note, p.table(rows))
+	lines := strings.Split(p.table(rows), "\n")
+	indent := strings.Repeat(" ", ansi.StringWidth(fail)+2)
+	for i, check := range checks {
+		if check.OK || check.Note == "" {
+			continue
+		}
+		for _, line := range strings.Split(ansi.Wrap(check.Note, max(p.inner()-len(indent), 1), ""), "\n") {
+			lines[i] += "\n" + indent + paint(p.muted(), line)
+		}
+	}
+	return p.section("Arithmetic", note, strings.Join(lines, "\n"))
 }
 
 func (p page) review(flags []string) string {

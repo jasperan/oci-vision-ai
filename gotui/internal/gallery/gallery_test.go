@@ -3,7 +3,6 @@ package gallery
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -24,10 +23,10 @@ func writeManifest(t *testing.T, body string) string {
 
 const manifestBody = `{
   "images": [
-    {"id": "street_dogs", "filename": "street_dogs.jpg", "title": "Street dogs", "features": ["classification", "detection"],
-     "provenance": {"kind": "recorded", "source": "OCI Vision"}},
-    {"id": "departures_board", "filename": "departures_board.jpg", "title": "Departures board", "features": ["text"],
-     "provenance": {"kind": "stand-in", "source": "Rendered layout"}}
+    {"id": "waterhole", "filename": "waterhole.jpg", "title": "Waterhole", "features": ["classification", "detection"],
+     "credit": {"author": "Pavel Špindler", "url": "https://example.org/photo", "license": "CC BY 3.0",
+                "license_url": "https://example.org/license", "changes": "resized"}},
+    {"id": "departures_board", "filename": "departures_board.jpg", "title": "Departures board", "features": ["text"]}
   ]
 }`
 
@@ -41,19 +40,17 @@ func TestLoadReadsTheReposOwnManifest(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("entries = %d, want 2", len(entries))
 	}
-	dogs, board := entries[0], entries[1]
-	if dogs.Filename != "street_dogs.jpg" || dogs.Title != "Street dogs" {
-		t.Errorf("first entry = %+v", dogs)
+	waterhole := entries[0]
+	if waterhole.Filename != "waterhole.jpg" || waterhole.Title != "Waterhole" {
+		t.Errorf("first entry = %+v", waterhole)
 	}
-	if !dogs.Has("detection") || !dogs.Has("text", "classification") || dogs.Has("document") {
-		t.Errorf("features = %v", dogs.Features)
+	if !waterhole.Has("detection") || !waterhole.Has("text", "classification") || waterhole.Has("document") {
+		t.Errorf("features = %v", waterhole.Features)
 	}
-	// Only a recorded response may be presented as OCI output.
-	if got := dogs.Provenance.Note(); got != "recorded OCI response" {
-		t.Errorf("recorded note = %q", got)
-	}
-	if got := board.Provenance.Note(); !strings.Contains(got, "not an OCI response") {
-		t.Errorf("stand-in note = %q", got)
+	// The license asks for all of these.
+	want := Credit{"Pavel Špindler", "https://example.org/photo", "CC BY 3.0", "https://example.org/license", "resized"}
+	if waterhole.Credit != want {
+		t.Errorf("credit = %+v, want %+v", waterhole.Credit, want)
 	}
 }
 
@@ -62,8 +59,8 @@ func TestFindResolvesNamesTheWayDemoModeDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, image := range []string{"street_dogs.jpg", "street_dogs", " street_dogs.jpg ", "/some/where/street_dogs.jpg"} {
-		if entry, ok := Find(entries, image); !ok || entry.ID != "street_dogs" {
+	for _, image := range []string{"waterhole.jpg", "waterhole", " waterhole.jpg ", "/some/where/waterhole.jpg"} {
+		if entry, ok := Find(entries, image); !ok || entry.ID != "waterhole" {
 			t.Errorf("Find(%q) = %+v, %v", image, entry, ok)
 		}
 	}

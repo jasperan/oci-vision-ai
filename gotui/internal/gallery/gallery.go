@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/jasperan/oci-vision-ai/gotui/internal/report"
 )
 
 // ManifestRelPath is the gallery manifest, relative to the project root.
@@ -20,11 +18,21 @@ var ManifestRelPath = filepath.Join("src", "oci_vision", "gallery", "manifest.js
 
 // Entry is one bundled image.
 type Entry struct {
-	ID         string            `json:"id"`
-	Filename   string            `json:"filename"`
-	Title      string            `json:"title"`
-	Features   []string          `json:"features"`
-	Provenance report.Provenance `json:"provenance"`
+	ID          string   `json:"id"`
+	Filename    string   `json:"filename"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Features    []string `json:"features"`
+	Credit      Credit   `json:"credit"`
+}
+
+// Credit names the photographer and the license, which some licenses require.
+type Credit struct {
+	Author     string `json:"author"`
+	URL        string `json:"url"`
+	License    string `json:"license"`
+	LicenseURL string `json:"license_url"` // Empty for the public domain.
+	Changes    string `json:"changes"`
 }
 
 // Has reports whether the image has a bundled response for any of the features.

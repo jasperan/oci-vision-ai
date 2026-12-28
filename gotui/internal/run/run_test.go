@@ -10,8 +10,8 @@ import (
 // silently producing a command the CLI rejects.
 
 func TestAnalyzeBuildsTheDocumentedFlags(t *testing.T) {
-	inv := Analyze("oci-vision", "street_dogs.jpg", []string{"classification", "detection"}, "", true)
-	want := "oci-vision analyze street_dogs.jpg --features classification,detection --demo --output-format json"
+	inv := Analyze("oci-vision", "waterhole.jpg", []string{"classification", "detection"}, "", true)
+	want := "oci-vision analyze waterhole.jpg --features classification,detection --demo --output-format json"
 	if got := inv.CommandLine(); got != want {
 		t.Fatalf("argv = %q, want %q", got, want)
 	}
@@ -21,13 +21,13 @@ func TestAnalyzeBuildsTheDocumentedFlags(t *testing.T) {
 // an absent --features as every feature, so passing an empty list must not send
 // "--features" with nothing after it.
 func TestAnalyzeOmitsFeaturesWhenNoneChosen(t *testing.T) {
-	inv := Analyze("oci-vision", "street_dogs.jpg", nil, "", true)
+	inv := Analyze("oci-vision", "waterhole.jpg", nil, "", true)
 	for _, arg := range inv.Argv {
 		if arg == "--features" {
 			t.Fatalf("an empty feature list must not send --features: %v", inv.Argv)
 		}
 	}
-	if inv.CommandLine() != "oci-vision analyze street_dogs.jpg --demo --output-format json" {
+	if inv.CommandLine() != "oci-vision analyze waterhole.jpg --demo --output-format json" {
 		t.Fatalf("unexpected argv: %v", inv.Argv)
 	}
 }
@@ -106,11 +106,11 @@ func TestWorkflowArchiveSearchRequiresAQuery(t *testing.T) {
 	if _, err := Workflow("oci-vision", "archive-search", "a.png", "", true); err == nil {
 		t.Fatal("archive-search without a query must be refused before it runs")
 	}
-	inv, err := Workflow("oci-vision", "archive-search", "a.png", "INV-1001", true)
+	inv, err := Workflow("oci-vision", "archive-search", "a.png", "rice", true)
 	if err != nil {
 		t.Fatalf("archive-search with a query: %v", err)
 	}
-	if !strings.Contains(inv.CommandLine(), "--query INV-1001") {
+	if !strings.Contains(inv.CommandLine(), "--query rice") {
 		t.Fatalf("query missing from %q", inv.CommandLine())
 	}
 }
@@ -118,7 +118,7 @@ func TestWorkflowArchiveSearchRequiresAQuery(t *testing.T) {
 // TestWorkflowOmitsQueryForOtherKinds keeps the flag from reaching a workflow that
 // does not declare it.
 func TestWorkflowOmitsQueryForOtherKinds(t *testing.T) {
-	inv, err := Workflow("oci-vision", "receipt", "invoice_1001.jpg", "ignored", true)
+	inv, err := Workflow("oci-vision", "receipt", "restaurant_bill.jpg", "ignored", true)
 	if err != nil {
 		t.Fatalf("receipt: %v", err)
 	}
@@ -135,11 +135,11 @@ func TestWorkflowRejectsUnknownKind(t *testing.T) {
 
 // The workflow command prints a Rich table unless it is asked for JSON.
 func TestWorkflowAsksForJSON(t *testing.T) {
-	inv, err := Workflow("oci-vision", "shelf", "street_dogs.jpg", "", true)
+	inv, err := Workflow("oci-vision", "shelf", "waterhole.jpg", "", true)
 	if err != nil {
 		t.Fatalf("shelf: %v", err)
 	}
-	if want := "oci-vision workflow shelf street_dogs.jpg --demo --output-format json"; inv.CommandLine() != want {
+	if want := "oci-vision workflow shelf waterhole.jpg --demo --output-format json"; inv.CommandLine() != want {
 		t.Fatalf("argv = %q, want %q", inv.CommandLine(), want)
 	}
 }

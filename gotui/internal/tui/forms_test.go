@@ -20,7 +20,7 @@ func TestSeededImageGoesToTheFieldThatCanHoldIt(t *testing.T) {
 		// A select silently falls back to its first option when its value is not one
 		// of them, so a path in the picker would analyse the wrong image.
 		{"other path", Seed{Image: "/tmp/photo.png"}, "/tmp/photo.png"},
-		{"live path", Seed{Image: "scans/street_dogs.jpg", Live: true}, "scans/street_dogs.jpg"},
+		{"live path", Seed{Image: "scans/waterhole.jpg", Live: true}, "scans/waterhole.jpg"},
 	}
 	for _, c := range cases {
 		answers := AnalyzeDefaults(c.seed, entries)
@@ -38,22 +38,22 @@ func TestDefaults(t *testing.T) {
 	entries := testEntries(t)
 
 	analyze := AnalyzeDefaults(Seed{}, entries)
-	if !analyze.Demo || !slices.Equal(analyze.Features, run.Features) || analyze.Image() != "street_dogs.jpg" {
+	if !analyze.Demo || !slices.Equal(analyze.Features, run.Features) || analyze.Image() != "waterhole.jpg" {
 		t.Errorf("analyse defaults = %+v", analyze)
 	}
 
-	// The first two images have no features in common, so comparing them says nothing.
+	// One was also classified. Sharing detection is enough to compare them.
 	compare := CompareDefaults(true, entries)
-	if compare.LeftImage() != "invoice_1001.jpg" || compare.RightImage() != "invoice_1001_revised.jpg" {
-		t.Errorf("compare defaults = %+v, want the two invoices", compare)
+	if compare.LeftImage() != "waterhole.jpg" || compare.RightImage() != "waterhole_small.jpg" {
+		t.Errorf("compare defaults = %+v, want the two waterhole photos", compare)
 	}
-	if one := CompareDefaults(true, entries[:1]); one.Validate() == nil {
-		t.Error("one image must not default to a valid comparison")
+	if unrelated := CompareDefaults(true, entries[1:]); unrelated.Validate() == nil {
+		t.Error("images with no feature in common must not default to a comparison")
 	}
 
 	// A receipt check needs a document, which the first image is not.
-	if workflow := WorkflowDefaults(true, entries); workflow.Kind != "receipt" || workflow.Image() != "invoice_1001.jpg" {
-		t.Errorf("workflow defaults = %+v, want a receipt check on an invoice", workflow)
+	if workflow := WorkflowDefaults(true, entries); workflow.Kind != "receipt" || workflow.Image() != "restaurant_bill.jpg" {
+		t.Errorf("workflow defaults = %+v, want a receipt check on the bill", workflow)
 	}
 
 	// Editing one form's features must not change the list every form offers.
@@ -76,10 +76,10 @@ func TestDemoAndLiveReachEveryForm(t *testing.T) {
 func TestWorkflowPickerOffersUsableImages(t *testing.T) {
 	entries := testEntries(t)
 	want := map[string][]string{
-		"receipt":        {"invoice_1001.jpg", "invoice_1001_revised.jpg"},
-		"shelf":          {"street_dogs.jpg"},
-		"inspection":     {"street_dogs.jpg", "departures_board.jpg"},
-		"archive-search": {"invoice_1001.jpg,invoice_1001_revised.jpg", "invoice_1001.jpg", "invoice_1001_revised.jpg"},
+		"receipt":        {"restaurant_bill.jpg"},
+		"shelf":          {"waterhole.jpg", "waterhole_small.jpg"},
+		"inspection":     {"waterhole.jpg", "waterhole_small.jpg", "departures_board.jpg"},
+		"archive-search": {"restaurant_bill.jpg"},
 	}
 	for _, kind := range run.WorkflowKinds {
 		var got []string
@@ -109,7 +109,7 @@ func TestValidation(t *testing.T) {
 		"picked image":      AnalyzeAnswers{Asset: "a.png"},
 		"typed path":        AnalyzeAnswers{ImagePath: "/tmp/a.png"},
 		"typed comparison":  CompareAnswers{LeftPath: "a.png", RightPath: "b.png"},
-		"search with terms": WorkflowAnswers{Kind: "archive-search", Asset: "a.png", Query: "INV-1001"},
+		"search with terms": WorkflowAnswers{Kind: "archive-search", Asset: "a.png", Query: "rice"},
 	}
 	for name, answers := range accepted {
 		if err := answers.Validate(); err != nil {

@@ -248,19 +248,29 @@ type TableChange struct {
 	Right    *string `json:"right"`
 }
 
+// ObjectChange is a place whose objects differ. A nil side has nothing there.
+type ObjectChange struct {
+	Where string  `json:"where"`
+	Left  *string `json:"left"`
+	Right *string `json:"right"`
+}
+
 // Comparison is the output of compare.
 type Comparison struct {
-	LeftImage         string        `json:"left_image"`
-	RightImage        string        `json:"right_image"`
-	SharedFeatures    []string      `json:"shared_features"`
-	LeftOnlyFeatures  []string      `json:"left_only_features"`
-	RightOnlyFeatures []string      `json:"right_only_features"`
-	TopLabel          LabelChange   `json:"top_label_change"`
-	OCRSimilarity     *float64      `json:"ocr_similarity"`
-	FieldChanges      []FieldChange `json:"document_field_changes"`
-	TableChanges      []TableChange `json:"document_table_changes"`
-	Left              Summary       `json:"left_summary"`
-	Right             Summary       `json:"right_summary"`
+	LeftImage         string      `json:"left_image"`
+	RightImage        string      `json:"right_image"`
+	SharedFeatures    []string    `json:"shared_features"`
+	LeftOnlyFeatures  []string    `json:"left_only_features"`
+	RightOnlyFeatures []string    `json:"right_only_features"`
+	TopLabel          LabelChange `json:"top_label_change"`
+	OCRSimilarity     *float64    `json:"ocr_similarity"`
+	// ObjectChanges is empty when the images show different scenes, which have no
+	// places in common. Then only the counts can be compared.
+	ObjectChanges []ObjectChange `json:"object_changes"`
+	FieldChanges  []FieldChange  `json:"document_field_changes"`
+	TableChanges  []TableChange  `json:"document_table_changes"`
+	Left          Summary        `json:"left_summary"`
+	Right         Summary        `json:"right_summary"`
 }
 
 // Check is one sum the receipt workflow recomputed.
@@ -271,6 +281,7 @@ type Check struct {
 	Stated   string `json:"stated"`
 	Computed string `json:"computed"`
 	OK       bool   `json:"ok"`
+	Note     string `json:"note"` // What explains a failure, often empty.
 }
 
 // Receipt is the output of the receipt workflow.
@@ -330,7 +341,6 @@ type Evaluation struct {
 type Showcase struct {
 	Gallery []struct {
 		Filename   string      `json:"filename"`
-		Provenance Provenance  `json:"provenance"`
 		Insights   []string    `json:"insights"`
 		Evaluation *Evaluation `json:"evaluation"`
 	} `json:"gallery"`
@@ -338,19 +348,6 @@ type Showcase struct {
 	Workflows  struct {
 		Receipt Receipt `json:"receipt"`
 	} `json:"workflows"`
-}
-
-// Provenance says whether a bundled result is a real OCI response.
-type Provenance struct {
-	Kind string `json:"kind"`
-}
-
-// Note words the provenance for display.
-func (p Provenance) Note() string {
-	if p.Kind == "recorded" {
-		return "recorded OCI response"
-	}
-	return "stand-in data, not an OCI response"
 }
 
 // Decode parses one of the CLI's JSON documents.

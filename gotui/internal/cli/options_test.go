@@ -76,11 +76,11 @@ func TestResolveArchiveSearchNeedsAQuery(t *testing.T) {
 	if _, err := Resolve(Options{Workflow: "archive-search", Image: "a.png"}); err == nil {
 		t.Fatal("archive-search without a query must be refused")
 	}
-	plan, err := Resolve(Options{Workflow: "archive-search", Image: "a.png", Query: "INV-1001"})
+	plan, err := Resolve(Options{Workflow: "archive-search", Image: "a.png", Query: "rice"})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
-	if plan.Query != "INV-1001" {
+	if plan.Query != "rice" {
 		t.Errorf("Query = %q", plan.Query)
 	}
 }
@@ -96,7 +96,7 @@ func TestResolveRequiresAnImageForImageActions(t *testing.T) {
 
 // TestDemoIsTheDefault pins the repo's stated convention so the UI never demands OCI credentials to start.
 func TestDemoIsTheDefault(t *testing.T) {
-	plan, err := Resolve(Options{Image: "street_dogs.jpg"})
+	plan, err := Resolve(Options{Image: "waterhole.jpg"})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestDemoIsTheDefault(t *testing.T) {
 		t.Error("demo mode should be the default")
 	}
 
-	live, err := Resolve(Options{Image: "street_dogs.jpg", Live: true})
+	live, err := Resolve(Options{Image: "waterhole.jpg", Live: true})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestResolveRejectsAnInvalidFeatureList(t *testing.T) {
 // TestResolveTrimsWhitespace keeps a shell-quoted value from reaching argv with
 // stray spaces.
 func TestResolveTrimsWhitespace(t *testing.T) {
-	plan, err := Resolve(Options{Image: "  street_dogs.jpg  ", Left: "  a.png ", Right: " b.png  "})
+	plan, err := Resolve(Options{Image: "  waterhole.jpg  ", Left: "  a.png ", Right: " b.png  "})
 	if err != nil {
 		t.Fatalf("Resolve: %v", err)
 	}

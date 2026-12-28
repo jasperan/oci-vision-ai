@@ -42,19 +42,19 @@ func equal(t *testing.T, what string, got, want []string) {
 }
 
 func TestDecodeAnalysis(t *testing.T) {
-	analysis := load[Analysis](t, "analysis_street_dogs.json")
+	analysis := load[Analysis](t, "analysis_waterhole.json")
 
-	if analysis.ImagePath != "street_dogs.jpg" {
+	if analysis.ImagePath != "waterhole.jpg" {
 		t.Errorf("ImagePath = %q", analysis.ImagePath)
 	}
-	if analysis.Classification == nil || len(analysis.Classification.Labels) != 130 {
-		t.Fatalf("classification = %+v, want 130 labels", analysis.Classification)
+	if analysis.Classification == nil || len(analysis.Classification.Labels) != 10 {
+		t.Fatalf("classification = %+v, want 10 labels", analysis.Classification)
 	}
-	if analysis.Detection == nil || len(analysis.Detection.Objects) != 11 {
-		t.Fatalf("detection = %+v, want 11 objects", analysis.Detection)
+	if analysis.Detection == nil || len(analysis.Detection.Objects) != 9 {
+		t.Fatalf("detection = %+v, want 9 objects", analysis.Detection)
 	}
-	if bull := analysis.Detection.Objects[3]; bull.Name != "Bull" || bull.Confidence < 0.95 {
-		t.Errorf("fourth object = %+v, want the bull", bull)
+	if camel := analysis.Detection.Objects[2]; camel.Name != "Camel" || camel.Confidence < 0.89 {
+		t.Errorf("third object = %+v, want the camel", camel)
 	}
 	// Absent features must stay nil: nil decides which sections are drawn.
 	if analysis.Text != nil || analysis.Faces != nil || analysis.Document != nil {
@@ -66,16 +66,20 @@ func TestDecodeAnalysis(t *testing.T) {
 }
 
 func TestDecodeDocument(t *testing.T) {
-	document := load[Analysis](t, "analysis_invoice_revised.json").Document
-	if document == nil || document.PageCount != 1 || len(document.Fields) != 7 || len(document.Tables) != 1 {
+	document := load[Analysis](t, "analysis_restaurant_bill.json").Document
+	if document == nil || document.PageCount != 1 || len(document.Fields) != 7 || len(document.Tables) != 2 {
 		t.Fatalf("document = %+v", document)
 	}
-	if first := document.Fields[0]; first.Label != "InvoiceId" || first.Value != "INV-1001" || first.Title() != "Invoice Number" {
+	if first := document.Fields[0]; first.Label != "MerchantName" || first.Value != "HOTEL VISHWANAND" || first.Title() != "Merchant Name" {
 		t.Errorf("first field = %+v", first)
 	}
 	table := document.Tables[0]
-	equal(t, "header", table.HeaderRows, []string{"Description", "Qty", "Unit price", "Amount"})
-	equal(t, "first row", table.BodyRows[0], []string{"Survey lens, 35 mm", "3", "£340.00", "£1,020.00"})
+	equal(t, "header", table.HeaderRows, []string{"Particulars", "Qty Rate", "Amount"})
+	equal(t, "second row", table.BodyRows[1], []string{"TRIPLE SEZ FRIED RICE", "1 200", "200"})
+	// The table has five dishes, and the service's own line items leave one out.
+	if len(table.BodyRows) != 5 || len(document.LineItems) != 4 {
+		t.Errorf("%d rows and %d line items, want 5 and 4", len(table.BodyRows), len(document.LineItems))
+	}
 }
 
 func TestFieldTitles(t *testing.T) {
@@ -92,8 +96,8 @@ func TestFieldTitles(t *testing.T) {
 
 func TestDecodeTextAndFaces(t *testing.T) {
 	text := load[Analysis](t, "analysis_departures_board.json").Text
-	if text == nil || len(text.Lines) != 42 || text.Lines[0].Text == "" {
-		t.Fatalf("text = %+v, want 42 lines", text)
+	if text == nil || len(text.Lines) != 58 || text.Lines[0].Text != "ARRIVES" {
+		t.Fatalf("text = %+v, want 58 lines", text)
 	}
 
 	faces := load[Analysis](t, "analysis_apollo11_crew.json").Faces
@@ -104,27 +108,35 @@ func TestDecodeTextAndFaces(t *testing.T) {
 		if len(face.Landmarks) != 5 {
 			t.Errorf("face %d has %d landmarks, want 5", i+1, len(face.Landmarks))
 		}
-		if face.QualityScore != nil {
-			t.Errorf("face %d: a null quality score decoded as %v", i+1, *face.QualityScore)
+		if face.QualityScore == nil || *face.QualityScore < 0.78 {
+			t.Errorf("face %d lost its quality score", i+1)
 		}
+	}
+
+	unscored, err := Decode[Face]([]byte(`{"confidence": 0.9, "quality_score": null}`))
+	if err != nil || unscored.QualityScore != nil {
+		t.Errorf("a null quality score decoded as %v (%v)", unscored.QualityScore, err)
 	}
 }
 
 func TestDecodeComparison(t *testing.T) {
-	invoices := load[Comparison](t, "comparison_invoices.json")
-	if len(invoices.TableChanges) != 2 || len(invoices.FieldChanges) != 1 {
-		t.Fatalf("changes = %+v and %+v", invoices.TableChanges, invoices.FieldChanges)
+	sizes := load[Comparison](t, "comparison_waterhole.json")
+	if len(sizes.ObjectChanges) != 5 {
+		t.Fatalf("object changes = %+v, want 5", sizes.ObjectChanges)
 	}
-	quantity := invoices.TableChanges[0]
-	if quantity.Header != "Qty" || quantity.RowLabel != "Survey lens, 35 mm" || *quantity.Left != "2" || *quantity.Right != "3" {
-		t.Errorf("first table change = %+v", quantity)
+	elephant := sizes.ObjectChanges[1]
+	if elephant.Where != "right" || *elephant.Left != "Camel 89.2%" || *elephant.Right != "Horse 85.2%, Camel 78.9%" {
+		t.Errorf("second object change = %+v", elephant)
 	}
-	if invoices.OCRSimilarity != nil {
-		t.Errorf("a null similarity decoded as %v", *invoices.OCRSimilarity)
+	if gone := sizes.ObjectChanges[4]; gone.Right != nil {
+		t.Errorf("an empty place decoded as %q", *gone.Right)
+	}
+	if sizes.OCRSimilarity != nil {
+		t.Errorf("a null similarity decoded as %v", *sizes.OCRSimilarity)
 	}
 
-	mixed := load[Comparison](t, "comparison_dogs_board.json")
-	if !mixed.TopLabel.Changed || mixed.Left.ObjectCount != 11 || mixed.Right.OCRLineCount != 42 {
+	mixed := load[Comparison](t, "comparison_waterhole_board.json")
+	if !mixed.TopLabel.Changed || len(mixed.ObjectChanges) != 0 || mixed.Left.ObjectCount != 9 || mixed.Right.OCRLineCount != 58 {
 		t.Errorf("comparison = %+v", mixed)
 	}
 }
@@ -134,21 +146,17 @@ func TestDecodeShowcase(t *testing.T) {
 	if len(showcase.Gallery) != 5 {
 		t.Fatalf("gallery = %d images, want 5", len(showcase.Gallery))
 	}
-	dogs := showcase.Gallery[0]
-	if dogs.Provenance.Kind != "recorded" || showcase.Gallery[1].Provenance.Kind != "stand-in" {
-		t.Error("provenance was lost")
+	score := showcase.Gallery[0].Evaluation
+	if score == nil || score.TruePositives != 5 || score.FalsePositives != 3 || score.FalseNegatives != 6 {
+		t.Fatalf("evaluation = %+v, want 5 right, 3 wrong, 6 missed", score)
 	}
-	score := dogs.Evaluation
-	if score == nil || score.TruePositives != 8 || score.FalsePositives != 2 || score.FalseNegatives != 9 {
-		t.Fatalf("evaluation = %+v, want 8 right, 2 wrong, 9 missed", score)
-	}
-	if len(score.Confusions) != 2 || score.Confusions[0].Predicted != "Bull" || score.Confusions[0].Actual != "Dog" {
+	if len(score.Confusions) != 3 || score.Confusions[0].Predicted != "Camel" || score.Confusions[0].Actual != "Elephant" {
 		t.Errorf("confusions = %+v", score.Confusions)
 	}
 	if showcase.Gallery[1].Evaluation != nil {
 		t.Error("an image without hand labels must have no evaluation")
 	}
-	if len(showcase.Workflows.Receipt.Checks) != 5 || len(showcase.Comparison.TableChanges) != 2 {
+	if len(showcase.Workflows.Receipt.Checks) != 6 || len(showcase.Comparison.ObjectChanges) != 5 {
 		t.Error("the receipt or the comparison was lost")
 	}
 }
@@ -158,13 +166,15 @@ func TestDecodeWorkflows(t *testing.T) {
 	if receipt.Reconciled == nil || *receipt.Reconciled {
 		t.Errorf("reconciled = %v, want false", receipt.Reconciled)
 	}
-	if failed := receipt.Checks[3]; failed.OK || failed.Field != "Subtotal" || failed.Computed != "1,314.00" {
-		t.Errorf("subtotal check = %+v", failed)
+	failed := receipt.Checks[5]
+	if failed.OK || failed.Field != "Subtotal" || failed.Computed != "300.00" ||
+		failed.Note != "TRIPLE SEZ FRIED RICE, 200.00, is in the table but missing from the line items." {
+		t.Errorf("line item check = %+v", failed)
 	}
 	if receipt.Checks[0].Field != "" {
 		t.Errorf("a null check field decoded as %q", receipt.Checks[0].Field)
 	}
-	equal(t, "line item columns", keys(receipt.LineItems[0]), []string{"Description", "Qty", "Unit price", "Amount"})
+	equal(t, "line item columns", keys(receipt.LineItems[0]), []string{"Particulars", "Qty Rate", "Amount"})
 
 	unchecked, err := Decode[Receipt]([]byte(`{"fields": {}, "checks": [], "reconciled": null}`))
 	if err != nil || unchecked.Reconciled != nil {
@@ -172,24 +182,24 @@ func TestDecodeWorkflows(t *testing.T) {
 	}
 
 	shelf := load[Shelf](t, "workflow_shelf.json")
-	if lowest, ok := shelf.LowestConfidence.Get("Tree"); !ok || lowest != 0.7896 {
+	if lowest, ok := shelf.LowestConfidence.Get("Tree"); !ok || lowest != 0.8069 {
 		t.Errorf("lowest tree confidence = %v", lowest)
 	}
-	if len(shelf.Review) != 4 {
+	if len(shelf.Review) != 5 {
 		t.Errorf("review = %q", shelf.Review)
 	}
 
 	archive := load[ArchiveSearch](t, "workflow_archive_search.json")
-	if len(archive.Matches) != 2 || archive.Matches[0].Hits[0] != "Invoice Number: INV-1001" {
+	if len(archive.Matches) != 1 || archive.Matches[0].Hits[0] != "TRIPLE SEZ FRIED RICE" {
 		t.Errorf("matches = %+v", archive.Matches)
 	}
 }
 
 // Class colours follow first appearance, so the order in the JSON has to survive.
 func TestOrderedKeepsKeyOrder(t *testing.T) {
-	want := []string{"Dog", "Bull", "Car", "Bear", "Van", "Tree"}
+	want := []string{"Deer", "Camel", "Giraffe", "Tree"}
 	equal(t, "shelf objects", keys(load[Shelf](t, "workflow_shelf.json").Objects), want)
-	equal(t, "comparison objects", keys(load[Comparison](t, "comparison_dogs_board.json").Left.ObjectCounts), want)
+	equal(t, "comparison objects", keys(load[Comparison](t, "comparison_waterhole_board.json").Left.ObjectCounts), want)
 }
 
 func TestDecodeRejectsTheWrongShape(t *testing.T) {
@@ -205,12 +215,12 @@ func TestDecodeRejectsTheWrongShape(t *testing.T) {
 }
 
 func TestPositionMatchesTheReviewFlags(t *testing.T) {
-	objects := load[Analysis](t, "analysis_street_dogs.json").Detection.Objects
-	// The CLI's own flags read "Van 82.5%, right" and "Tree 79.0%, top right".
-	for _, object := range objects {
-		want := map[string]string{"Van": "right", "Tree": "top right"}[object.Name]
-		if got := object.BoundingPolygon.Position(); want != "" && got != want {
-			t.Errorf("%s is at %q, want %q", object.Name, got, want)
+	objects := load[Analysis](t, "analysis_waterhole.json").Detection.Objects
+	// The CLI's own flags read "Deer 84.3%, bottom", "Deer 83.2%, bottom right",
+	// "Giraffe 81.5%, bottom left" and "Tree 80.7%, right".
+	for i, want := range []string{"bottom", "bottom right", "bottom left", "right"} {
+		if got := objects[5+i].BoundingPolygon.Position(); got != want {
+			t.Errorf("%s is at %q, want %q", objects[5+i].Name, got, want)
 		}
 	}
 }

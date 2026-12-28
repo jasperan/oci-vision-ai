@@ -14,7 +14,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/jasperan/oci-vision-ai/gotui/internal/gallery"
-	"github.com/jasperan/oci-vision-ai/gotui/internal/report"
 	"github.com/jasperan/oci-vision-ai/gotui/internal/run"
 )
 
@@ -37,14 +36,18 @@ func (s *stubExec) Run(ctx context.Context, inv run.Invocation, columns int) ([]
 
 func testEntries(t *testing.T) []gallery.Entry {
 	t.Helper()
-	entry := func(id, title, kind string, features ...string) gallery.Entry {
-		return gallery.Entry{ID: id, Filename: id + ".jpg", Title: title, Features: features, Provenance: report.Provenance{Kind: kind}}
+	pavel := gallery.Credit{Author: "Pavel Špindler", URL: "https://example.org/photo",
+		License: "CC BY 3.0", LicenseURL: "https://creativecommons.org/licenses/by/3.0/", Changes: "resized"}
+	entry := func(id, title, description string, credit gallery.Credit, features ...string) gallery.Entry {
+		return gallery.Entry{ID: id, Filename: id + ".jpg", Title: title, Description: description, Features: features, Credit: credit}
 	}
 	return []gallery.Entry{
-		entry("street_dogs", "Street dogs", "recorded", "classification", "detection"),
-		entry("departures_board", "Departures board", "stand-in", "text"),
-		entry("invoice_1001", "Invoice", "stand-in", "document"),
-		entry("invoice_1001_revised", "Invoice, revised", "stand-in", "document"),
+		entry("waterhole", "Waterhole", "The elephant is called a camel.", pavel, "classification", "detection"),
+		entry("waterhole_small", "Waterhole, 512 px", "The same photo, smaller.", pavel, "detection"),
+		entry("departures_board", "Departures board", "A split-flap board.",
+			gallery.Credit{Author: "Warren LeMay", License: "CC0", Changes: "cropped and resized"}, "text"),
+		entry("restaurant_bill", "Restaurant bill", "Lunch.",
+			gallery.Credit{Author: "Sakurakat", License: "CC0", Changes: "resized"}, "document"),
 	}
 }
 
@@ -183,19 +186,19 @@ func TestFormsRunTheirCommand(t *testing.T) {
 		want   string
 	}{
 		{ScreenAnalyze, func(m *Model) { m.analyze.Features = []string{"detection"} },
-			"oci-vision analyze street_dogs.jpg --features detection --demo --output-format json"},
+			"oci-vision analyze waterhole.jpg --features detection --demo --output-format json"},
 		{ScreenAnalyze, func(m *Model) { m.analyze.ImagePath, m.analyze.Features = "/tmp/custom.png", nil },
 			"oci-vision analyze /tmp/custom.png --demo --output-format json"},
 		{ScreenCompare, func(*Model) {},
-			"oci-vision compare invoice_1001.jpg invoice_1001_revised.jpg --demo --output-format json"},
-		{ScreenWorkflow, func(m *Model) { m.workflow.Kind, m.workflow.Query = "archive-search", "INV-1001" },
-			"oci-vision workflow archive-search invoice_1001.jpg --query INV-1001 --demo --output-format json"},
+			"oci-vision compare waterhole.jpg waterhole_small.jpg --demo --output-format json"},
+		{ScreenWorkflow, func(m *Model) { m.workflow.Kind, m.workflow.Query = "archive-search", "rice" },
+			"oci-vision workflow archive-search restaurant_bill.jpg --query rice --demo --output-format json"},
 		{ScreenWorkflow, func(m *Model) { m.workflow.DocumentType = "receipt" },
-			"oci-vision workflow receipt invoice_1001.jpg --demo --output-format json --document-type receipt"},
+			"oci-vision workflow receipt restaurant_bill.jpg --demo --output-format json --document-type receipt"},
 		{ScreenConfig, func(m *Model) { m.config.Profile = "TEAM" }, "oci-vision config --profile TEAM"},
 		// Live mode reads files, and the bundled ones live in the checkout.
 		{ScreenAnalyze, func(m *Model) { m.analyze.Features, m.analyze.Demo = nil, false },
-			"oci-vision analyze /repo/src/oci_vision/gallery/images/street_dogs.jpg --output-format json"},
+			"oci-vision analyze /repo/src/oci_vision/gallery/images/waterhole.jpg --output-format json"},
 	}
 	for _, c := range cases {
 		exec := &stubExec{raw: []byte("{}")}
@@ -216,12 +219,21 @@ func TestMenuRunsShowcaseAndGallery(t *testing.T) {
 	cmd := model.submit()
 	contains(t, screen(model), "Running", "oci-vision showcase --demo")
 	finish(t, model, cmd)
-	contains(t, screen(model), "8 right, 2 wrong, 9 missed", "Dog called Bull at 95.5% confidence")
+	contains(t, screen(model), "5 right, 3 wrong, 6 missed", "Elephant called Camel at 89.2% confidence")
 
 	press(model, tea.KeyPressMsg{Code: 'q', Text: "q"})
-	exec.raw, model.menu = []byte("street_dogs.jpg  classification"), ActionGallery
+	model.menu = ActionGallery
+	if cmd := model.submit(); cmd != nil || model.stage != stageResult {
+		t.Fatalf("the manifest is already loaded, stage = %v", model.stage)
+	}
+	contains(t, screen(model), "waterhole.jpg  classification, detection", "Photo: Pavel Špindler, CC BY 3.0, resized")
+
+	// Without the manifest, the CLI still knows its images.
+	press(model, tea.KeyPressMsg{Code: 'q', Text: "q"})
+	model.opts.Entries = nil
+	exec.raw, model.menu = []byte("waterhole.jpg  classification"), ActionGallery
 	finish(t, model, model.submit())
-	contains(t, screen(model), "street_dogs.jpg  classification")
+	contains(t, screen(model), "waterhole.jpg  classification")
 	if exec.columns != model.contentWidth() {
 		t.Errorf("the CLI laid its text out for %d columns, want %d", exec.columns, model.contentWidth())
 	}
@@ -246,8 +258,8 @@ func TestFailureShowsTheCauseAndTheCommand(t *testing.T) {
 }
 
 func TestEscStopsARunningCall(t *testing.T) {
-	exec := &stubExec{raw: fixture(t, "analysis_street_dogs.json")}
-	model := testModel(t, exec, Seed{Image: "street_dogs.jpg"})
+	exec := &stubExec{raw: fixture(t, "analysis_waterhole.json")}
+	model := testModel(t, exec, Seed{Image: "waterhole.jpg"})
 	cmd := model.submit()
 	press(model, escape)
 	if model.stage != stageForm || model.screen != ScreenAnalyze {
@@ -272,10 +284,10 @@ func TestEscStopsARunningCall(t *testing.T) {
 }
 
 func TestResultKeys(t *testing.T) {
-	model := testModel(t, &stubExec{raw: fixture(t, "analysis_street_dogs.json")}, Seed{Image: "street_dogs.jpg"})
+	model := testModel(t, &stubExec{raw: fixture(t, "analysis_waterhole.json")}, Seed{Image: "waterhole.jpg"})
 	model.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
 	finish(t, model, model.submit())
-	if !model.viewport.AtTop() || strings.Contains(screen(model), "Metal") {
+	if !model.viewport.AtTop() || strings.Contains(screen(model), "Wildlife") {
 		t.Fatal("a new result should start at the top, with the labels below the fold")
 	}
 
@@ -294,7 +306,7 @@ func TestResultKeys(t *testing.T) {
 	}
 
 	press(model, tea.KeyPressMsg{Code: 'r', Text: "r"})
-	if model.stage != stageForm || model.screen != ScreenAnalyze || model.analyze.Image() != "street_dogs.jpg" {
+	if model.stage != stageForm || model.screen != ScreenAnalyze || model.analyze.Image() != "waterhole.jpg" {
 		t.Errorf("r: stage = %v, screen = %v, answers = %+v", model.stage, model.screen, model.analyze)
 	}
 	finish(t, model, model.submit())
@@ -340,13 +352,13 @@ func TestFramesFitTheTerminal(t *testing.T) {
 }
 
 func TestResizeLaysTheResultOutAgain(t *testing.T) {
-	model := testModel(t, &stubExec{raw: fixture(t, "analysis_street_dogs.json")}, Seed{Image: "street_dogs.jpg"})
+	model := testModel(t, &stubExec{raw: fixture(t, "analysis_waterhole.json")}, Seed{Image: "waterhole.jpg"})
 	finish(t, model, model.submit())
 	contains(t, model.viewport.GetContent(), "━━━━")
-	model.Update(tea.WindowSizeMsg{Width: 44, Height: 40})
+	model.Update(tea.WindowSizeMsg{Width: 36, Height: 40})
 	narrow := model.viewport.GetContent()
 	if strings.Contains(narrow, "━") {
 		t.Error("the report kept its wide layout")
 	}
-	contains(t, narrow, "Bull", "95.5%")
+	contains(t, narrow, "Camel", "89.2%")
 }

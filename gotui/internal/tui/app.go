@@ -205,6 +205,10 @@ func (m *Model) choose() tea.Cmd {
 	case ActionShowcase:
 		return m.start(request{kind: kindShowcase, inv: run.Showcase(m.opts.Binary, true), demo: true})
 	case ActionGallery:
+		if len(m.opts.Entries) > 0 {
+			m.show(resultMsg{request: request{kind: kindManifest, demo: true}})
+			return nil
+		}
 		return m.start(request{kind: kindGallery, inv: run.Gallery(m.opts.Binary), demo: true})
 	}
 	return tea.Quit

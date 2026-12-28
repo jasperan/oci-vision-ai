@@ -1,1 +1,1 @@
-{"query":"INV-1001","match_count":2,"matches":[{"image":"invoice_1001.jpg","page_count":1,"field_count":7,"hits":["Invoice Number: INV-1001"]},{"image":"invoice_1001_revised.jpg","page_count":1,"field_count":7,"hits":["Invoice Number: INV-1001"]}]}
+{"query":"rice","match_count":1,"matches":[{"image":"restaurant_bill.jpg","page_count":1,"field_count":7,"hits":["TRIPLE SEZ FRIED RICE"]}]}

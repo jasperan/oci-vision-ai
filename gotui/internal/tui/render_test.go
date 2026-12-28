@@ -12,17 +12,17 @@ import (
 
 // reports maps each captured CLI output to the request that produced it.
 var reports = map[string]request{
-	"analysis_street_dogs.json":      {kind: kindAnalysis, images: []string{"street_dogs.jpg"}, demo: true},
-	"analysis_departures_board.json": {kind: kindAnalysis, images: []string{"departures_board.jpg"}, demo: true},
-	"analysis_apollo11_crew.json":    {kind: kindAnalysis, images: []string{"apollo11_crew.jpg"}, demo: true},
-	"analysis_invoice_revised.json":  {kind: kindAnalysis, images: []string{"invoice_1001_revised.jpg"}, demo: true},
-	"comparison_invoices.json":       {kind: kindComparison, images: []string{"invoice_1001.jpg", "invoice_1001_revised.jpg"}, demo: true},
-	"comparison_dogs_board.json":     {kind: kindComparison, images: []string{"street_dogs.jpg", "departures_board.jpg"}, demo: true},
-	"showcase.json":                  {kind: kindShowcase, demo: true},
-	"workflow_receipt.json":          {kind: "receipt", images: []string{"invoice_1001_revised.jpg"}, demo: true},
-	"workflow_shelf.json":            {kind: "shelf", images: []string{"street_dogs.jpg"}, demo: true},
-	"workflow_inspection.json":       {kind: "inspection", images: []string{"street_dogs.jpg"}, demo: true},
-	"workflow_archive_search.json":   {kind: "archive-search", images: []string{"invoice_1001.jpg", "invoice_1001_revised.jpg"}, demo: true},
+	"analysis_waterhole.json":         {kind: kindAnalysis, images: []string{"waterhole.jpg"}, demo: true},
+	"analysis_departures_board.json":  {kind: kindAnalysis, images: []string{"departures_board.jpg"}, demo: true},
+	"analysis_apollo11_crew.json":     {kind: kindAnalysis, images: []string{"apollo11_crew.jpg"}, demo: true},
+	"analysis_restaurant_bill.json":   {kind: kindAnalysis, images: []string{"restaurant_bill.jpg"}, demo: true},
+	"comparison_waterhole.json":       {kind: kindComparison, images: []string{"waterhole.jpg", "waterhole_small.jpg"}, demo: true},
+	"comparison_waterhole_board.json": {kind: kindComparison, images: []string{"waterhole.jpg", "departures_board.jpg"}, demo: true},
+	"showcase.json":                   {kind: kindShowcase, demo: true},
+	"workflow_receipt.json":           {kind: "receipt", images: []string{"restaurant_bill.jpg"}, demo: true},
+	"workflow_shelf.json":             {kind: "shelf", images: []string{"waterhole.jpg"}, demo: true},
+	"workflow_inspection.json":        {kind: "inspection", images: []string{"waterhole.jpg"}, demo: true},
+	"workflow_archive_search.json":    {kind: "archive-search", images: []string{"restaurant_bill.jpg", "departures_board.jpg"}, demo: true},
 }
 
 func draw(t *testing.T, p page, file string) string {
@@ -52,33 +52,55 @@ func inOrder(t *testing.T, text string, wants ...string) {
 }
 
 func TestReportsFitTheirWidth(t *testing.T) {
-	for file := range reports {
-		for _, width := range []int{20, 40, 49, 50, 76, 79, 80, 96, 200} {
-			for _, line := range strings.Split(draw(t, page{width: width}, file), "\n") {
+	for _, width := range []int{20, 40, 49, 50, 76, 79, 80, 96, 200} {
+		p := page{width: width}
+		drawn := map[string]string{"gallery": p.gallery(testEntries(t))}
+		for file := range reports {
+			drawn[file] = draw(t, p, file)
+		}
+		for name, text := range drawn {
+			for _, line := range strings.Split(text, "\n") {
 				if got := ansi.StringWidth(line); got > width {
-					t.Errorf("%s at %d columns drew %d: %q", file, width, got, stripANSI(line))
+					t.Errorf("%s at %d columns drew %d: %q", name, width, got, stripANSI(line))
 				}
 			}
 		}
 	}
 }
 
+func TestGalleryCreditsEveryPhoto(t *testing.T) {
+	out := page{width: 96}.gallery(testEntries(t))
+	contains(t, out, "https://example.org/photo", "https://creativecommons.org/licenses/by/3.0/")
+	inOrder(t, stripANSI(out), "waterhole.jpg  classification, detection", "The elephant is called a camel.",
+		"Photo: Pavel Špindler, CC BY 3.0, resized", "restaurant_bill.jpg  document", "Photo: Sakurakat, CC0, resized")
+}
+
 func TestAnalysisReport(t *testing.T) {
-	out := plainly(t, "analysis_street_dogs.json")
-	inOrder(t, out, "recorded OCI response", "Summary", "One box, two labels", "Objects  11, model 1.3.557", "Labels  130, model 1.5.97")
-	contains(t, out, "Bull  95.5%  right")
-	// confidence_pct is 99.25, which formats as 99.2% and contradicts the summary.
-	inOrder(t, out, "Labels  130", "Dog", "99.3%", "Vegetation")
+	out := plainly(t, "analysis_waterhole.json")
+	inOrder(t, out, "recorded OCI response", "Summary", "One box, two labels", "Objects  9, model 2.0.11", "Labels  10, model 2.2.15")
+	contains(t, out, "Camel    89.2%  right")
+	inOrder(t, out, "Labels  10", "Springbok", "99.9%", "Wildlife")
 	for _, absent := range []string{"Faces", "Fields", "Text"} {
 		if strings.Contains(out, "\n"+absent) {
 			t.Errorf("drew %s, which the CLI did not return", absent)
 		}
 	}
 
-	contains(t, plainly(t, "analysis_apollo11_crew.json"), "Face 1", "5 landmarks")
-	contains(t, plainly(t, "analysis_departures_board.json"), "Text  42 lines", "stand-in data, not an OCI response")
-	contains(t, plainly(t, "analysis_invoice_revised.json"), "Fields  7 on 1 page", "Table  4 × 4", "Harbour Survey Co.",
-		"Total Due       £1,168.80           98.7%  InvoiceTotal")
+	contains(t, plainly(t, "analysis_apollo11_crew.json"), "Face 1", "5 landmarks  quality 88.7%")
+	contains(t, plainly(t, "analysis_departures_board.json"), "Text  58 lines", "recorded OCI response")
+	// The table and the line items disagree, so both are shown.
+	bill := plainly(t, "analysis_restaurant_bill.json")
+	inOrder(t, bill, "Fields  7 on 1 page", "HOTEL VISHWANAND", "98.9%  MerchantName", "Table  6 × 3", "TRIPLE SEZ FRIED RICE", "Line items  4", "Item Total Price", "VEG BIRYANI")
+	if strings.Count(bill, "TRIPLE SEZ FRIED RICE") != 1 {
+		t.Errorf("the dish is only in the table:\n%s", bill)
+	}
+
+	total, err := page{width: 80, plain: true}.render(request{kind: kindAnalysis, images: []string{"a.jpg"}},
+		[]byte(`{"document": {"fields": [{"label": "InvoiceTotal", "printed": "Total Due:", "value": "£9", "confidence": 0.987}], "page_count": 1}}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, total, "Total Due  £9  98.7%  InvoiceTotal")
 }
 
 func TestNoticesComeFirst(t *testing.T) {
@@ -102,7 +124,7 @@ func TestNoticesComeFirst(t *testing.T) {
 
 func TestScoresWithNothingToDivideByAreNotZero(t *testing.T) {
 	recall := 0.0
-	contains(t, page{width: 80, plain: true}.evaluation(&report.Evaluation{Recall: &recall}), "Precision n/a, recall 0%, F1 n/a")
+	contains(t, page{width: 80, plain: true}.evaluation(&report.Evaluation{Recall: &recall}), "Precision n/a, recall 0.0%, F1 n/a")
 }
 
 func TestPartialFailureIsShownFirst(t *testing.T) {
@@ -118,10 +140,10 @@ func TestPartialFailureIsShownFirst(t *testing.T) {
 // A class keeps the colour it has in the studio: palette order, first appearance.
 func TestClassColoursFollowFirstAppearance(t *testing.T) {
 	swatches := map[string]string{
-		"Dog": "255;210;63", "Bull": "76;201;240", "Car": "255;122;182", "Bear": "140;233;154", "Van": "255;159;90", "Tree": "192;166;255",
+		"Deer": "255;210;63", "Camel": "76;201;240", "Giraffe": "255;122;182", "Tree": "140;233;154",
 	}
 	for _, file := range []string{
-		"analysis_street_dogs.json", "workflow_shelf.json", "workflow_inspection.json", "comparison_dogs_board.json",
+		"analysis_waterhole.json", "workflow_shelf.json", "workflow_inspection.json", "comparison_waterhole_board.json",
 	} {
 		seen := 0
 		for _, line := range strings.Split(draw(t, page{width: 100}, file), "\n") {
@@ -142,20 +164,21 @@ func TestClassColoursFollowFirstAppearance(t *testing.T) {
 }
 
 func TestComparisonReport(t *testing.T) {
-	out := plainly(t, "comparison_invoices.json")
-	inOrder(t, out, "invoice_1001.jpg and invoice_1001_revised.jpg  stand-in data", "Differences  compared: document",
-		"Survey lens, 35 mm: Qty", "2", "3", "Survey lens, 35 mm: Amount", "£680.00", "£1,020.00", "Issue Date", "31 Mar 2026", "02 Apr 2026")
+	out := plainly(t, "comparison_waterhole.json")
+	inOrder(t, out, "waterhole.jpg and waterhole_small.jpg  recorded OCI response", "Differences  compared: detection",
+		"Bottom left", "Giraffe 86.7%", "Bird 79.5%", "Right", "Camel 89.2%", "Horse 85.2%, Camel 78.9%", "Bottom", "Deer 84.3%", "nothing")
 	if strings.Contains(out, "—") || strings.Contains(out, "Top label") {
-		t.Errorf("an unchanged, absent label was listed:\n%s", out)
+		t.Errorf("a label only one side looked for was listed:\n%s", out)
+	}
+	if strings.Contains(out, "Counts") {
+		t.Errorf("counts repeat what the places already say:\n%s", out)
 	}
 
-	mixed := plainly(t, "comparison_dogs_board.json")
-	contains(t, mixed, "no features in common", "Objects       11    n/a", "Text lines   n/a     42")
-	if strings.Contains(mixed, "Top label") || strings.Contains(mixed, "-11") {
+	mixed := plainly(t, "comparison_waterhole_board.json")
+	contains(t, mixed, "no features in common", "Objects        9    n/a", "Text lines   n/a     58")
+	if strings.Contains(mixed, "Top label") || strings.Contains(mixed, "-9") {
 		t.Errorf("a feature only one side has was reported as a change:\n%s", mixed)
 	}
-	// One stand-in side is enough: the pair is not a recorded response.
-	contains(t, mixed, "stand-in data")
 }
 
 func TestComparisonEdgeCases(t *testing.T) {
@@ -170,6 +193,12 @@ func TestComparisonEdgeCases(t *testing.T) {
 	contains(t, draw(`{"left_image": "a", "right_image": "b", "shared_features": ["text"], "ocr_similarity": 1}`), "None", "Text similarity  100.0%")
 	contains(t, draw(`{"document_table_changes": [{"table": 1, "row": 2, "column": 3, "header": "", "row_label": "", "left": null, "right": "9"}]}`),
 		"Table 2, row 3: column 4  absent  9")
+	contains(t, draw(`{"document_table_changes": [{"table": 0, "row": 1, "column": 1, "header": "Qty", "row_label": "Lens", "left": "2", "right": "3"}],
+		"document_field_changes": [{"title": "Issue Date", "left": "31 Mar 2026", "right": null}]}`),
+		"\n  Lens: Qty   2            3", "\n  Issue Date  31 Mar 2026  absent")
+	// Two scenes have no places in common, so the counts are all there is.
+	contains(t, draw(`{"shared_features": ["detection"], "object_changes": [],
+		"left_summary": {"object_count": 1, "object_counts": {"Dog": 1}}, "right_summary": {"object_count": 3, "object_counts": {"Dog": 3}}}`), "Counts", "+2")
 	whole := draw(`{"document_table_changes": [
 		{"kind": "table", "table": 1, "header": "whole table", "row_label": "Table 2", "left": null, "right": "3 × 4"},
 		{"kind": "row", "table": 0, "row": 4, "header": "whole row", "row_label": "Tripod plate", "left": "Tripod plate, 4", "right": null}]}`)
@@ -179,13 +208,26 @@ func TestComparisonEdgeCases(t *testing.T) {
 
 func TestReceiptReportPutsFailuresFirst(t *testing.T) {
 	out := plainly(t, "workflow_receipt.json")
-	inOrder(t, out, "invoice_1001_revised.jpg  stand-in data", "Arithmetic  does not add up, 1 of 5 checks failed",
-		"fail  Line items add up to Subtotal", "comes to 1,314.00, the page says 974.00",
-		"ok    Survey lens, 35 mm: quantity × price", "Fields  7 on 1 page",
-		"Invoice Id", "Invoice Date", "Customer Name", "£974.00, fails its check", "£194.80",
-		"Line items  3", "Description", "Qty", "Unit price", "Amount", "£1,020.00")
-	if strings.Count(out, "fails its check") != 1 {
+	inOrder(t, out, "restaurant_bill.jpg  recorded OCI response", "Arithmetic  1 of 6 checks failed",
+		"fail  Line items add up to Subtotal", "comes to 300.00, the page says 500.00",
+		"\n        TRIPLE SEZ FRIED RICE, 200.00, is in the table but missing from the line items.\n",
+		"ok    VEG BIRYANI: quantity × price", "ok    Table rows add up to Subtotal", "Fields  7 on 1 page",
+		"Merchant Name", "Transaction Date", "500.00, fails 1 of 2 checks", "525",
+		"Line items  5", "Particulars", "Qty Rate", "Amount", "152.38")
+	if strings.Count(out, ", fails") != 1 {
 		t.Errorf("only the subtotal fails:\n%s", out)
+	}
+}
+
+func TestAFieldWithOneCheckFailsIt(t *testing.T) {
+	sections, err := page{width: 80, plain: true}.workflow("receipt", []byte(`{"fields": {"Total": "9"}, "reconciled": false,
+		"checks": [{"check": "Sum", "field": "Total", "stated": "9.00", "computed": "8.00", "ok": false, "note": ""}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, sections[1], "9, fails its check")
+	if strings.HasSuffix(sections[0], "\n") {
+		t.Errorf("an empty note drew a line: %q", sections[0])
 	}
 }
 
@@ -227,13 +269,13 @@ func TestReceiptWithNothingToCheckDoesNotPass(t *testing.T) {
 
 func TestOtherWorkflowReports(t *testing.T) {
 	shelf := plainly(t, "workflow_shelf.json")
-	inOrder(t, shelf, "Review  4", "One box, two labels: Bear 90.8% and Dog 89.8%", "Objects  11", "lowest", "Dog", "5", "80.0%", "Tree", "79.0%")
+	inOrder(t, shelf, "Review  5", "One box, two labels: Deer 90.3% and Giraffe 81.5%", "Objects  9", "lowest", "Deer", "5", "83.2%", "Tree", "80.7%")
 
 	inspection := plainly(t, "workflow_inspection.json")
-	inOrder(t, inspection, "Review  4", "Objects  11", "Labels", "Dog, Vegetation, Metal, Fur, Paw")
+	inOrder(t, inspection, "Review  5", "Objects  9", "Labels", "Springbok, Wildlife, Antelope, Grassland, Animal")
 
 	archive := plainly(t, "workflow_archive_search.json")
-	inOrder(t, archive, "Matches for INV-1001  2 images", "invoice_1001.jpg", "Invoice Number: INV-1001", "invoice_1001_revised.jpg", "Invoice Number: INV-1001")
+	inOrder(t, archive, "Matches for rice  1 image", "restaurant_bill.jpg", "TRIPLE SEZ FRIED RICE")
 
 	clean, err := page{width: 80, plain: true}.workflow("shelf", []byte(`{"object_count": 1, "objects": {"Dog": 1}, "lowest_confidence": {"Dog": 0.99}, "review": []}`))
 	if err != nil {
@@ -243,9 +285,10 @@ func TestOtherWorkflowReports(t *testing.T) {
 }
 
 func TestShowcaseReport(t *testing.T) {
-	inOrder(t, plainly(t, "showcase.json"), "street_dogs.jpg  recorded OCI response", "Against hand labels  17 objects",
-		"Precision 80%, recall 47%, F1 0.59", "8 right, 2 wrong, 9 missed", "Dog called Bull at 95.5% confidence",
-		"departures_board.jpg  stand-in data, not an OCI response", "What changed between the invoices", "does not add up")
+	inOrder(t, plainly(t, "showcase.json"), "waterhole.jpg  recorded OCI response", "Against hand labels  11 objects",
+		"Precision 62.5%, recall 45.5%, F1 0.53", "5 right, 3 wrong, 6 missed", "Elephant called Camel at 89.2% confidence",
+		"departures_board.jpg  recorded OCI response", "What changed when the photo was shrunk", "Horse 85.2%, Camel 78.9%",
+		"1 of 6 checks failed", "TRIPLE SEZ FRIED RICE, 200.00, is in the table")
 }
 
 func TestEveryWorkflowHasAReport(t *testing.T) {
@@ -265,10 +308,9 @@ func TestSourceNeverClaimsAnUnknownImage(t *testing.T) {
 		req  request
 		want string
 	}{
-		{request{images: []string{"street_dogs.jpg"}, demo: true}, "recorded OCI response"},
-		{request{images: []string{"street_dogs.jpg"}}, "live"},
-		{request{images: []string{"invoice_1001.jpg", "street_dogs.jpg"}, demo: true}, "stand-in data, not an OCI response"},
-		{request{images: []string{"other.jpg"}, demo: true}, "demo data"},
+		{request{images: []string{"waterhole.jpg"}, demo: true}, "recorded OCI response"},
+		{request{images: []string{"waterhole.jpg"}}, "live"},
+		{request{images: []string{"waterhole.jpg", "other.jpg"}, demo: true}, "demo data"},
 	} {
 		if got := c.req.source(entries); got != c.want {
 			t.Errorf("source(%v, demo %v) = %q, want %q", c.req.images, c.req.demo, got, c.want)
@@ -295,10 +337,10 @@ func TestTable(t *testing.T) {
 // An 80-column terminal is the common case, and the page is 76 wide there.
 func TestNarrowTablesKeepWhatMatters(t *testing.T) {
 	p := page{width: 76}
-	contains(t, stripANSI(draw(t, p, "workflow_receipt.json")), "Line items add up to Subtotal", "comes to 1,314.00, the page says 974.00")
-	contains(t, stripANSI(draw(t, p, "comparison_invoices.json")), "\nstand-in data, not an OCI response\n")
+	contains(t, stripANSI(draw(t, p, "workflow_receipt.json")), "Line items add up to Subtotal", "comes to 300.00, the page says 500.00")
+	contains(t, stripANSI(draw(t, page{width: 50}, "comparison_waterhole.json")), "\nrecorded OCI response\n")
 	for _, width := range []int{40, 76, 80} {
-		if out := stripANSI(draw(t, page{width: width}, "analysis_street_dogs.json")); strings.Contains(out, "━…") {
+		if out := stripANSI(draw(t, page{width: width}, "analysis_waterhole.json")); strings.Contains(out, "━…") {
 			t.Errorf("a cut bar misstates its confidence at %d columns:\n%s", width, out)
 		}
 	}
