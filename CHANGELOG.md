@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0
+
+The demo now shows real photos and nothing but recorded OCI responses.
+
+### Added
+
+- `compare` lists objects place by place when both images show the same scene.
+- When the line items of a receipt fall short of its total, the check names the table row that is missing from them.
+- Photo credits in the studio, the reports, the cockpit and `oci-vision gallery`.
+- `record-demo --document-type`.
+
+### Changed
+
+- **Demo images were replaced.** `street_dogs.jpg` is now `waterhole.jpg`, `invoice_1001.jpg` is `restaurant_bill.jpg`, and `departures_board.jpg` is a photo. `invoice_1001_revised.jpg` is gone; `waterhole_small.jpg` is the second image to compare.
+
+### Fixed
+
+- Real receipts were misread: the header row stayed in the table body, so no sum was checked, and every field showed 0% confidence.
+- Hand labels without a `confidence` were refused, although the README showed them that way.
+- A receipt that prints a tax OCI does not return as a field could be reported as adding up wrongly.
+
 ## 0.3.0
 
 The project is now an inspector: it shows OCI Vision responses on the image, and scores them.

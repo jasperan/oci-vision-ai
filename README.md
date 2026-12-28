@@ -2,13 +2,15 @@
 
 See every result [OCI Vision](https://docs.oracle.com/en-us/iaas/Content/vision/using/home.htm) returns on your image, with its confidence, and score it against your own labels.
 
-You will want to. Here it is 95.5% sure that a dog is a bull:
+You will want to. Here it is 89.2% sure that an elephant is a camel:
 
-<a href="https://jasperan.github.io/oci-vision-ai/"><img src="docs/images/studio.webp" width="100%" alt="The studio showing a street photo with a box around each detected dog. The view switches from the raw response to a comparison with hand labels, then the confidence threshold is dragged up until the wrong labels disappear along with most of the right ones."></a>
+<a href="https://jasperan.github.io/oci-vision-ai/"><img src="docs/images/studio.webp" width="100%" alt="The studio showing a photo of a waterhole in Namibia with a box around each detected animal. The elephant is labelled Camel 89.2%. The view switches from the raw response to a comparison with hand labels, then the confidence threshold is dragged up until the wrong labels disappear along with most of the right ones."></a>
+
+<sub>Photo: [Pavel Špindler](https://commons.wikimedia.org/wiki/File:Napajedlo_v_Okaukuejo,_Etosha_-_Namibie_-_panoramio.jpg), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), resized, with results drawn on it. The same photo appears in the screenshots below.</sub>
 
 It works from a browser, a terminal or Python, and covers labels, objects, text, faces and documents.
 
-**[Open the studio in your browser](https://jasperan.github.io/oci-vision-ai/)**, or run it yourself. Demo mode replays saved responses, so you do not need an Oracle Cloud account.
+**[Open the studio in your browser](https://jasperan.github.io/oci-vision-ai/)**, or run it yourself. Demo mode replays responses recorded from OCI, so you do not need an Oracle Cloud account.
 
 ```bash
 git clone https://github.com/jasperan/oci-vision-ai && cd oci-vision-ai
@@ -20,26 +22,26 @@ oci-vision web --demo
 
 ### Measure a response, not just look at it
 
-OCI Vision returned 11 boxes for the photo above. We labelled 17 objects in it by hand. Trees were not among them, so the box around the tree is not scored; of the other 10, 8 are right and 2 are wrong. Nine labelled objects have no correct box, including the dog that was called a bull.
+OCI Vision returned 9 boxes for the photo above. We labelled 11 animals in it by hand: 10 springbok and the elephant. The tree is not scored, because we did not label trees. Of the other 8 boxes, 5 are right and 3 are wrong.
 
 ```console
 $ oci-vision eval --demo
 
 Detection against ground truth  IoU ≥ 0.5
-  Class  Labelled  Predicted  Correct  Precision  Recall    AP
-  Bear          0          1        0       0.0%     n/a   n/a
-  Bull          0          1        0       0.0%     n/a   n/a
-  Car           2          2        2     100.0%  100.0%  1.00
-  Dog          14          5        5     100.0%   35.7%  0.36
-  Van           1          1        1     100.0%  100.0%  1.00
-  All          17         10        8      80.0%   47.1%
+  Class     Labelled  Predicted  Correct  Precision  Recall    AP
+  Camel            0          1        0       0.0%     n/a   n/a
+  Deer            10          5        5     100.0%   50.0%  0.50
+  Elephant         1          0        0        n/a    0.0%  0.00
+  Giraffe          0          2        0       0.0%     n/a   n/a
+  All             11          8        5      62.5%   45.5%
 
-Right box, wrong label  2
-  Dog called Bull at 95.5% confidence
-  Dog called Bear at 90.8% confidence
+Right box, wrong label  3
+  Elephant called Camel at 89.2% confidence
+  Deer called Giraffe at 86.7% confidence
+  Deer called Giraffe at 81.5% confidence
 ```
 
-Raising the threshold past 95.5% removes both mistakes and leaves 3 of the 17 objects. Lowering it finds nothing more: the other eight dogs were never returned.
+Raising the threshold past 89.2% removes all three mistakes and leaves 2 of the 11 animals. Lowering it finds nothing more: four springbok were never returned.
 
 To score your own image, save the result with `oci-vision analyze photo.jpg -f json -o result.json`, and list what is really there in a second file:
 
@@ -59,23 +61,27 @@ To score your own image, save the result with `oci-vision analyze photo.jpg -f j
 
 Then run `oci-vision eval detection result.json truth.json`. Coordinates are fractions of the width and height. Predictions outside `evaluated_classes` are ignored; leave the list out to score them all.
 
-### Check that an invoice adds up
+### Check that a receipt adds up
 
-`oci-vision document` reads fields and tables, then redoes the arithmetic. In this invoice the quantity went from 2 to 3 and nobody updated the totals. The check allows for discounts, shipping, several taxes and tax-inclusive prices, and stays silent when it cannot account for every amount.
+`oci-vision document` reads fields and tables, then redoes the arithmetic. This bill is correct: its rows add up to the 500.00 it states. The line items that OCI returned for it come to 300.00, because one dish is missing from them. The check says which one.
 
-<img src="docs/images/studio-invoice.webp" width="100%" alt="An invoice with its fields and table cells outlined. The subtotal is marked in red, and the panel says the line items come to 1,314.00 where the page says 974.00.">
+<img src="docs/images/studio-receipt.webp" width="100%" alt="A photographed restaurant bill with its fields outlined. The panel says the line items come to 300.00 where the page says 500.00, because Triple Sez Fried Rice, 200.00, is in the table but missing from the line items. That amount is marked on the bill.">
+
+The check allows for discounts, shipping, several taxes and tax-inclusive prices, and stays silent when it cannot account for every amount.
 
 ### See what changed between two images
 
-`oci-vision compare` lists the differences by name, and the studio points at them.
+`oci-vision compare` lists the differences, and the studio points at them. Here is the same photo sent at 2048 and at 512 pixels wide. At 512 pixels three of the objects go unfound, and the elephant becomes a horse as well as a camel.
 
-<img src="docs/images/studio-compare.webp" width="100%" alt="Two versions of an invoice side by side. The changed quantity, amount and issue date are outlined on both, and listed in a table underneath.">
+<img src="docs/images/studio-compare.webp" width="100%" alt="The waterhole photo at two sizes, side by side. The boxes whose labels differ are outlined on both, and listed in a table underneath.">
+
+For documents it names the fields and table cells that changed.
 
 ### Stay in the terminal
 
 `oci-vision cockpit` is the same inspector in a terminal, with the image drawn in block characters.
 
-<img src="docs/images/cockpit.webp" width="100%" alt="The terminal cockpit: a list of images on the left, the street photo with coloured boxes in the middle, and labels and objects on the right.">
+<img src="docs/images/cockpit.webp" width="100%" alt="The terminal cockpit: a list of images on the left, the waterhole photo with coloured boxes in the middle, and labels and objects on the right.">
 
 ## Use it on your own images
 
@@ -105,7 +111,7 @@ Oracle bills each feature you request. Classification, detection, text and faces
 | --- | --- |
 | `analyze IMAGE` | Every feature, or `--features detection,text` |
 | `classify` `detect` `ocr` `faces` `document` | One feature |
-| `compare LEFT RIGHT` | Changed fields, cells and object counts |
+| `compare LEFT RIGHT` | Changed objects, fields and cells |
 | `batch IMAGE...` | Totals over several images |
 | `workflow receipt\|shelf\|inspection\|archive-search` | One answer: does it add up, what is there, which document says this |
 | `eval [KIND] [PREDICTIONS TRUTH]` | Precision, recall, F1, AP, and which labels were confused |
@@ -116,10 +122,10 @@ Oracle bills each feature you request. Classification, detection, text and faces
 Results print as text. Add `--output-format json` for the data, or `html` for a report: one file that holds the image and the full inspector, and opens without a network.
 
 ```bash
-oci-vision analyze street_dogs.jpg --demo --output-format html --output dogs.html
-oci-vision analyze street_dogs.jpg --demo --save-overlay dogs.png
-oci-vision compare invoice_1001.jpg invoice_1001_revised.jpg --demo
-oci-vision workflow archive-search invoice_1001.jpg,invoice_1001_revised.jpg --query "02 Apr" --demo
+oci-vision analyze waterhole.jpg --demo --output-format html --output waterhole.html
+oci-vision analyze waterhole.jpg --demo --save-overlay overlay.png
+oci-vision compare waterhole.jpg waterhole_small.jpg --demo
+oci-vision workflow receipt restaurant_bill.jpg --demo
 oci-vision showcase --demo --output-dir site
 ```
 
@@ -129,7 +135,7 @@ oci-vision showcase --demo --output-dir site
 from oci_vision import VisionClient
 
 client = VisionClient(demo=True)  # VisionClient() calls OCI
-report = client.analyze("street_dogs.jpg", features=["detection"], threshold=0.9)
+report = client.analyze("waterhole.jpg", features=["detection"], threshold=0.9)
 
 for obj in report.detection.objects:
     print(obj.name, f"{obj.confidence:.1%}", obj.bounding_polygon.position)
@@ -137,18 +143,21 @@ for obj in report.detection.objects:
 
 Results are Pydantic models, the same ones in demo and live mode. `client.raw(image)` returns OCI's response untouched. Metrics are in `oci_vision.eval`, drawing in `oci_vision.core.renderer`.
 
-## What is real in the demo
+## The demo photos
 
-Only the street photo is a recorded OCI Vision response. The other four images are stand-ins in the same format, and every screen says so.
+All of them are real photos, and every result is the unedited response OCI returned for that file in December 2026.
 
-| Image | Results come from |
-| --- | --- |
-| `street_dogs.jpg` | OCI Vision, classification 1.5.97 and detection 1.3.557. We drew the 17 labels by hand, for objects at least 40 px on their shorter side. |
-| `departures_board.jpg` | A rendered layout. Text and polygons are exact; confidences come from RapidOCR. |
-| `apollo11_crew.jpg` | OpenCV YuNet, on a public domain NASA photo |
-| `invoice_1001.jpg`, `invoice_1001_revised.jpg` | A rendered layout. Text and polygons are exact; confidences come from RapidOCR. |
+| Image | Recorded from | Photo |
+| --- | --- | --- |
+| `waterhole.jpg` | OCI Vision, classification 2.2.15 and detection 2.0.11 | [Pavel Špindler](https://commons.wikimedia.org/wiki/File:Napajedlo_v_Okaukuejo,_Etosha_-_Namibie_-_panoramio.jpg), [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), resized |
+| `waterhole_small.jpg` | OCI Vision, detection 2.0.11 | The same, 512 pixels wide |
+| `departures_board.jpg` | OCI Vision, text 1.6.259 | [Warren LeMay](https://commons.wikimedia.org/wiki/File:Departures_Board,_TWA_Flight_Center,_John_F._Kennedy_International_Airport,_Jamaica,_Queens,_New_York_City,_NY_(48589192556).jpg), CC0, cropped and resized |
+| `apollo11_crew.jpg` | OCI Vision, faces 2.0.13 | [NASA](https://commons.wikimedia.org/wiki/File:Apollo_11_Crew.jpg), public domain, resized |
+| `restaurant_bill.jpg` | OCI Document Understanding 2.0.34 | [Sakurakat](https://commons.wikimedia.org/wiki/File:Bill_Vishwanand_2026-01-28.jpg), CC0, resized |
 
-One photo is an example, not a benchmark. It tells you to measure the model on your own images, and nothing about how it does in general. [`scripts/build_gallery_fixtures.py`](scripts/build_gallery_fixtures.py) rebuilds the stand-ins, and `oci-vision record-demo` replaces them with real responses.
+We drew the labels for `waterhole.jpg` by hand, around every animal at least 75 pixels on its shorter side. That leaves out the herd at the water. Springbok are antelopes; they are labelled Deer, the closest class the detector used, so calling one a deer counts as right.
+
+One photo is an example, not a benchmark. It tells you to measure the model on your own images, and nothing about how it does in general. [`scripts/record_gallery.py`](scripts/record_gallery.py) rebuilds the photos and records them again.
 
 ## Limits
 
@@ -157,7 +166,7 @@ One photo is an example, not a benchmark. It tells you to measure the model on y
 - The web studio has no login. It listens on your machine only and refuses requests that other websites make through your browser. If you change `--host`, put it behind something, and name the host with `--allow-host`.
 - The studio takes images. Send PDFs through the command line; fields and tables are read from every page, but nothing is drawn.
 - Metrics cover axis-aligned boxes. Rotated polygons are scored by the box around them.
-- The live path in this version has been tested against stand-ins for the SDK, not yet against the real services.
+- Local images have been run against the real services, for every feature. Object Storage images, PDFs and custom models have only been tested against a fake SDK.
 - The arithmetic check needs a table with an amount column and a labelled total. It says nothing when it cannot check.
 
 ## Also here
