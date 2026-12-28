@@ -1,6 +1,6 @@
 /* The interface is grey so that every colour on screen belongs to a result. Same tokens as the inspector. */
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
   --bg: light-dark(#ffffff, #141414);
   --panel: light-dark(#fbfbfb, #1d1d1d);
   --raised: light-dark(#ededed, #2a2a2a);

@@ -21,7 +21,7 @@ export const metadata: Metadata = {
   description,
   openGraph: { title, description, type: "article", images: ["https://jasperan.github.io/oci-vision-ai/social.jpg"] },
 };
-export const viewport: Viewport = { colorScheme: "light dark" };
+export const viewport: Viewport = { colorScheme: "dark" };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

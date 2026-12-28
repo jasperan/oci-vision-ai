@@ -5,7 +5,7 @@
 @font-face { font-family: "Plex Mono"; font-weight: 400; font-display: swap; src: url("fonts/plex-mono-400.woff2") format("woff2"); }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
   --panel: light-dark(#fbfbfb, #1d1d1d);
   --raised: light-dark(#ededed, #2a2a2a);
   --line: light-dark(#dcdcdc, #353535);
