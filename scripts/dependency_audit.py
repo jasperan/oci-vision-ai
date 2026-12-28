@@ -79,11 +79,7 @@ def partition_findings(findings: list[dict[str, Any]]) -> tuple[list[dict[str, A
 
     for finding in findings:
         rule = ALLOWLIST.get(finding["id"])
-        if (
-            rule
-            and finding["name"] == rule["package"]
-            and not finding["fix_versions"]
-        ):
+        if rule and finding["name"] == rule["package"] and not finding["fix_versions"]:
             unresolved.append({**finding, "reason": rule["reason"]})
         else:
             actionable.append(finding)
@@ -153,19 +149,20 @@ def render_markdown(
     else:
         lines.extend(["No known unresolved findings.", ""])
 
-    lines.extend([
-        "## Exit policy",
-        "",
-        "- The audit fails if it finds any actionable vulnerability.",
-        "- The audit passes if the only findings are explicitly allowlisted unresolved advisories with no published fix.",
-        "",
-    ])
+    lines.extend(
+        [
+            "## Exit policy",
+            "",
+            "- The audit fails if it finds any actionable vulnerability.",
+            "- The audit passes if the only findings are explicitly allowlisted unresolved advisories with no published fix.",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
 def write_requirements_file(dependencies: list[str]) -> Path:
-    handle = tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt")
-    with handle:
+    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt") as handle:
         handle.write("\n".join(dependencies) + "\n")
     return Path(handle.name)
 

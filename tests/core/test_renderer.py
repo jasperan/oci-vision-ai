@@ -1,9 +1,14 @@
-"""Tests for the image overlay renderer."""
+"""The overlay must put the right colour in the right place and leave everything else alone."""
 
 from __future__ import annotations
 
-from PIL import Image
+from itertools import combinations
 
+import pytest
+from PIL import Image, ImageColor
+
+from oci_vision import VisionClient
+from oci_vision.core.marks import PALETTE, build_marks, class_colors
 from oci_vision.core.models import (
     AnalysisReport,
     BoundingPolygon,
@@ -14,433 +19,100 @@ from oci_vision.core.models import (
     DetectionResult,
     FaceDetectionResult,
     FaceLandmark,
-    TextDetectionResult,
-    TextLine,
-    TextWord,
     Vertex,
 )
-from oci_vision.core.renderer import render_overlay
+from oci_vision.core.renderer import place_label, render_overlay
+
+GREY = (100, 100, 100)
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_test_image(w: int = 640, h: int = 480) -> Image.Image:
-    return Image.new("RGB", (w, h), color=(100, 100, 100))
+def _polygon(left: float, top: float, right: float, bottom: float) -> BoundingPolygon:
+    corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
+    return BoundingPolygon(normalized_vertices=[Vertex(x=x, y=y) for x, y in corners])
 
 
-def _make_box(
-    x1: float = 0.1, y1: float = 0.1, x2: float = 0.5, y2: float = 0.5,
-) -> BoundingPolygon:
-    return BoundingPolygon(normalized_vertices=[
-        Vertex(x=x1, y=y1),
-        Vertex(x=x2, y=y1),
-        Vertex(x=x2, y=y2),
-        Vertex(x=x1, y=y2),
-    ])
+def _detections(*objects: tuple[str, tuple[float, float, float, float]]) -> AnalysisReport:
+    found = [
+        DetectedObject(name=name, confidence=0.9, bounding_polygon=_polygon(*box)) for name, box in objects
+    ]
+    return AnalysisReport(image_path="a.jpg", detection=DetectionResult(model_version="1", objects=found))
 
 
-# ---------------------------------------------------------------------------
-# Detection overlay
-# ---------------------------------------------------------------------------
-
-class TestDetectionOverlay:
-    def test_produces_valid_image_same_size(self):
-        img = _make_test_image()
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            detection=DetectionResult(
-                model_version="1.0",
-                objects=[
-                    DetectedObject(
-                        name="Dog",
-                        confidence=0.98,
-                        bounding_polygon=_make_box(),
-                    ),
-                ],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert isinstance(result, Image.Image)
-        assert result.size == img.size
-        assert result.mode == "RGB"
-
-    def test_multiple_objects_different_colors(self):
-        """Multiple objects should render without error."""
-        img = _make_test_image()
-        objects = []
-        for i, name in enumerate(["Dog", "Cat", "Car", "Person"]):
-            x1 = i * 0.2
-            objects.append(DetectedObject(
-                name=name,
-                confidence=0.9 - i * 0.05,
-                bounding_polygon=_make_box(x1, 0.1, x1 + 0.15, 0.5),
-            ))
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            detection=DetectionResult(model_version="1.0", objects=objects),
-        )
-        result = render_overlay(img, report)
-        assert result.size == img.size
-        assert result.mode == "RGB"
-
-    def test_image_pixels_are_modified(self):
-        """The overlay should actually change some pixels compared to the original."""
-        img = _make_test_image()
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            detection=DetectionResult(
-                model_version="1.0",
-                objects=[
-                    DetectedObject(
-                        name="Dog",
-                        confidence=0.98,
-                        bounding_polygon=_make_box(0.1, 0.1, 0.9, 0.9),
-                    ),
-                ],
-            ),
-        )
-        result = render_overlay(img, report)
-        # The result image should differ from the original
-        assert result.tobytes() != img.tobytes()
+def _photo(width: int = 640, height: int = 480) -> Image.Image:
+    return Image.new("RGB", (width, height), GREY)
 
 
-# ---------------------------------------------------------------------------
-# Classification overlay
-# ---------------------------------------------------------------------------
-
-class TestClassificationOverlay:
-    def test_produces_valid_image(self):
-        img = _make_test_image()
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            classification=ClassificationResult(
-                model_version="1.0",
-                labels=[
-                    ClassificationLabel(name="Dog", confidence=0.99),
-                    ClassificationLabel(name="Animal", confidence=0.95),
-                ],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert isinstance(result, Image.Image)
-        assert result.size == img.size
-        assert result.mode == "RGB"
-
-    def test_single_label(self):
-        img = _make_test_image()
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            classification=ClassificationResult(
-                model_version="1.0",
-                labels=[ClassificationLabel(name="Cat", confidence=0.87)],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert result.size == img.size
-
-    def test_empty_labels_list(self):
-        img = _make_test_image()
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            classification=ClassificationResult(
-                model_version="1.0", labels=[],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert result.size == img.size
+def _close(a, b, tolerance: int = 40) -> bool:
+    return all(abs(x - y) <= tolerance for x, y in zip(a, b))
 
 
-# ---------------------------------------------------------------------------
-# Text / OCR overlay
-# ---------------------------------------------------------------------------
+def test_box_edges_take_the_class_colour_and_the_inside_stays_clean():
+    result = render_overlay(_photo(), _detections(("Dog", (0.25, 0.25, 0.75, 0.75))))
 
-class TestTextOverlay:
-    def test_produces_valid_image(self):
-        img = _make_test_image()
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            text=TextDetectionResult(
-                model_version="1.0",
-                lines=[
-                    TextLine(
-                        text="Hello world",
-                        confidence=0.99,
-                        bounding_polygon=_make_box(0.05, 0.1, 0.6, 0.2),
-                    ),
-                ],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert isinstance(result, Image.Image)
-        assert result.size == img.size
-        assert result.mode == "RGB"
-
-    def test_multiple_text_lines(self):
-        img = _make_test_image()
-        lines = [
-            TextLine(
-                text=f"Line {i}",
-                confidence=0.95,
-                bounding_polygon=_make_box(0.05, 0.1 + i * 0.15, 0.6, 0.2 + i * 0.15),
-            )
-            for i in range(3)
-        ]
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            text=TextDetectionResult(model_version="1.0", lines=lines),
-        )
-        result = render_overlay(img, report)
-        assert result.size == img.size
-
-    def test_text_with_words(self):
-        img = _make_test_image()
-        line = TextLine(
-            text="Hello world",
-            confidence=0.99,
-            bounding_polygon=_make_box(0.05, 0.1, 0.6, 0.2),
-            words=[
-                TextWord(
-                    text="Hello",
-                    confidence=0.99,
-                    bounding_polygon=_make_box(0.05, 0.1, 0.3, 0.2),
-                ),
-                TextWord(
-                    text="world",
-                    confidence=0.98,
-                    bounding_polygon=_make_box(0.31, 0.1, 0.6, 0.2),
-                ),
-            ],
-        )
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            text=TextDetectionResult(model_version="1.0", lines=[line]),
-        )
-        result = render_overlay(img, report)
-        assert result.size == img.size
+    assert _close(result.getpixel((320, 360)), ImageColor.getrgb(PALETTE[0]))
+    assert result.getpixel((320, 240)) == GREY
+    assert result.getpixel((20, 460)) == GREY
 
 
-# ---------------------------------------------------------------------------
-# Face landmark overlay
-# ---------------------------------------------------------------------------
-
-class TestFaceLandmarkOverlay:
-    def test_produces_valid_image(self):
-        img = _make_test_image()
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            faces=FaceDetectionResult(
-                model_version="1.0",
-                faces=[
-                    DetectedFace(
-                        confidence=0.99,
-                        bounding_polygon=_make_box(0.2, 0.1, 0.8, 0.8),
-                        landmarks=[
-                            FaceLandmark(type="LEFT_EYE", x=0.35, y=0.35),
-                            FaceLandmark(type="RIGHT_EYE", x=0.65, y=0.35),
-                            FaceLandmark(type="NOSE", x=0.5, y=0.5),
-                            FaceLandmark(type="MOUTH_LEFT", x=0.4, y=0.65),
-                            FaceLandmark(type="MOUTH_RIGHT", x=0.6, y=0.65),
-                        ],
-                    ),
-                ],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert isinstance(result, Image.Image)
-        assert result.size == img.size
-        assert result.mode == "RGB"
-
-    def test_face_without_landmarks(self):
-        img = _make_test_image()
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            faces=FaceDetectionResult(
-                model_version="1.0",
-                faces=[
-                    DetectedFace(
-                        confidence=0.95,
-                        bounding_polygon=_make_box(0.2, 0.2, 0.6, 0.7),
-                        landmarks=[],
-                    ),
-                ],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert result.size == img.size
-
-    def test_multiple_faces(self):
-        img = _make_test_image()
-        faces = [
-            DetectedFace(
-                confidence=0.95,
-                bounding_polygon=_make_box(0.05 + i * 0.3, 0.1, 0.25 + i * 0.3, 0.8),
-                landmarks=[
-                    FaceLandmark(type="LEFT_EYE", x=0.1 + i * 0.3, y=0.35),
-                    FaceLandmark(type="RIGHT_EYE", x=0.2 + i * 0.3, y=0.35),
-                ],
-            )
-            for i in range(3)
-        ]
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            faces=FaceDetectionResult(model_version="1.0", faces=faces),
-        )
-        result = render_overlay(img, report)
-        assert result.size == img.size
+def test_input_is_untouched_and_rgba_becomes_rgb():
+    photo = Image.new("RGBA", (64, 48), (*GREY, 255))
+    before = photo.tobytes()
+    assert render_overlay(photo, _detections(("Dog", (0.1, 0.1, 0.9, 0.9)))).mode == "RGB"
+    assert photo.tobytes() == before
 
 
-# ---------------------------------------------------------------------------
-# Combined overlay (multiple features)
-# ---------------------------------------------------------------------------
-
-class TestCombinedOverlay:
-    def test_all_features_combined(self):
-        img = _make_test_image(800, 600)
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            classification=ClassificationResult(
-                model_version="1.0",
-                labels=[
-                    ClassificationLabel(name="Dog", confidence=0.99),
-                    ClassificationLabel(name="Outdoor", confidence=0.92),
-                ],
-            ),
-            detection=DetectionResult(
-                model_version="1.0",
-                objects=[
-                    DetectedObject(
-                        name="Dog",
-                        confidence=0.98,
-                        bounding_polygon=_make_box(0.1, 0.2, 0.5, 0.8),
-                    ),
-                    DetectedObject(
-                        name="Car",
-                        confidence=0.85,
-                        bounding_polygon=_make_box(0.6, 0.3, 0.9, 0.7),
-                    ),
-                ],
-            ),
-            text=TextDetectionResult(
-                model_version="1.0",
-                lines=[
-                    TextLine(
-                        text="STOP",
-                        confidence=0.97,
-                        bounding_polygon=_make_box(0.7, 0.05, 0.85, 0.15),
-                    ),
-                ],
-            ),
-            faces=FaceDetectionResult(
-                model_version="1.0",
-                faces=[
-                    DetectedFace(
-                        confidence=0.96,
-                        bounding_polygon=_make_box(0.15, 0.25, 0.35, 0.55),
-                        landmarks=[
-                            FaceLandmark(type="LEFT_EYE", x=0.22, y=0.35),
-                            FaceLandmark(type="RIGHT_EYE", x=0.28, y=0.35),
-                            FaceLandmark(type="NOSE", x=0.25, y=0.42),
-                        ],
-                    ),
-                ],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert isinstance(result, Image.Image)
-        assert result.size == (800, 600)
-        assert result.mode == "RGB"
-        # Combined overlay should differ from original
-        assert result.tobytes() != img.tobytes()
+def test_empty_report_returns_the_same_pixels():
+    photo = _photo()
+    assert render_overlay(photo, AnalysisReport(image_path="a.jpg")).tobytes() == photo.tobytes()
 
 
-# ---------------------------------------------------------------------------
-# Empty report
-# ---------------------------------------------------------------------------
+def test_selected_features_limit_what_is_drawn():
+    report = _detections(("Dog", (0.25, 0.25, 0.75, 0.75)))
+    report.classification = ClassificationResult(
+        model_version="1", labels=[ClassificationLabel(name="Dog", confidence=0.9)]
+    )
+    only_labels = render_overlay(_photo(), report, {"classification"})
 
-class TestEmptyReport:
-    def test_returns_unchanged_image(self):
-        img = _make_test_image()
-        report = AnalysisReport(image_path="/tmp/test.jpg")
-        result = render_overlay(img, report)
-        assert isinstance(result, Image.Image)
-        assert result.size == img.size
-        assert result.mode == "RGB"
-        # With an empty report, the pixel data should be identical
-        assert result.tobytes() == img.tobytes()
-
-    def test_preserves_image_dimensions(self):
-        for w, h in [(100, 100), (1920, 1080), (320, 240)]:
-            img = _make_test_image(w, h)
-            report = AnalysisReport(image_path="/tmp/test.jpg")
-            result = render_overlay(img, report)
-            assert result.size == (w, h)
+    assert only_labels.getpixel((320, 360)) == GREY
+    assert only_labels.getpixel((10, 10)) != GREY
 
 
-# ---------------------------------------------------------------------------
-# Edge cases
-# ---------------------------------------------------------------------------
+def test_landmarks_are_drawn_where_they_are():
+    face = DetectedFace(
+        confidence=0.9,
+        bounding_polygon=_polygon(0.2, 0.1, 0.8, 0.9),
+        landmarks=[FaceLandmark(type="NOSE_TIP", x=0.5, y=0.5)],
+    )
+    report = AnalysisReport(image_path="a.jpg", faces=FaceDetectionResult(model_version="1", faces=[face]))
+    assert _close(render_overlay(_photo(), report).getpixel((320, 240)), ImageColor.getrgb(PALETTE[1]))
 
-class TestEdgeCases:
-    def test_rgba_input_returns_rgb(self):
-        """Even if the input image is RGBA, the output should be RGB."""
-        img = Image.new("RGBA", (640, 480), color=(100, 100, 100, 255))
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            detection=DetectionResult(
-                model_version="1.0",
-                objects=[
-                    DetectedObject(
-                        name="Dog",
-                        confidence=0.98,
-                        bounding_polygon=_make_box(),
-                    ),
-                ],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert result.mode == "RGB"
 
-    def test_small_image(self):
-        """Renderer should handle very small images without crashing."""
-        img = _make_test_image(32, 32)
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            detection=DetectionResult(
-                model_version="1.0",
-                objects=[
-                    DetectedObject(
-                        name="Object",
-                        confidence=0.9,
-                        bounding_polygon=_make_box(0.0, 0.0, 1.0, 1.0),
-                    ),
-                ],
-            ),
-            classification=ClassificationResult(
-                model_version="1.0",
-                labels=[ClassificationLabel(name="Thing", confidence=0.9)],
-            ),
-        )
-        result = render_overlay(img, report)
-        assert result.size == (32, 32)
+@pytest.mark.parametrize("size", [(8, 8), (32, 3000), (3000, 32)])
+def test_extreme_sizes_render(size):
+    assert render_overlay(_photo(*size), _detections(("Dog", (0, 0, 1, 1)))).size == size
 
-    def test_does_not_mutate_original(self):
-        """render_overlay should return a NEW image, not modify the input."""
-        img = _make_test_image()
-        original_data = img.tobytes()
-        report = AnalysisReport(
-            image_path="/tmp/test.jpg",
-            detection=DetectionResult(
-                model_version="1.0",
-                objects=[
-                    DetectedObject(
-                        name="Dog",
-                        confidence=0.98,
-                        bounding_polygon=_make_box(0.1, 0.1, 0.9, 0.9),
-                    ),
-                ],
-            ),
-        )
-        render_overlay(img, report)
-        assert img.tobytes() == original_data
+
+def test_labels_avoid_each_other_and_stay_on_the_canvas():
+    taken = []
+    for _ in range(4):  # Four results on exactly the same box.
+        taken.append(place_label((10, 0, 210, 200), (80, 20), taken, (220, 220)))
+
+    assert all(
+        a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1] for a, b in combinations(taken, 2)
+    )
+    assert all(box[0] >= 0 and box[1] >= 0 and box[2] <= 220 and box[3] <= 220 for box in taken)
+
+
+def test_a_class_has_one_colour_everywhere():
+    report = VisionClient(demo=True).analyze("street_dogs.jpg")
+    colors = class_colors(report)
+    assert colors["Dog"] == PALETTE[0] and len(set(colors.values())) == len(colors) == 6
+    assert all(mark.color == colors[mark.label] for mark in build_marks(report))
+
+
+def test_results_without_geometry_are_skipped():
+    empty = DetectedObject(
+        name="Dog", confidence=0.9, bounding_polygon=BoundingPolygon(normalized_vertices=[])
+    )
+    report = AnalysisReport(image_path="a.jpg", detection=DetectionResult(model_version="1", objects=[empty]))
+    assert build_marks(report) == []

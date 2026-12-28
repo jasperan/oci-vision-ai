@@ -1,30 +1,46 @@
-"""OCI Vision AI — Typer CLI application.
-
-Entry point registered in pyproject.toml as ``oci-vision``.
-"""
+"""The ``oci-vision`` command line."""
 
 from __future__ import annotations
 
 import json
+import os
+import sys
+from collections.abc import Callable
+from enum import Enum
 from pathlib import Path
-from typing import Optional
+from typing import Annotated, Any, NoReturn, Optional, TypeVar
 
 import typer
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
+from PIL import Image as Pillow
+from pydantic import BaseModel, ValidationError
+from rich.markup import escape
 
-from oci_vision.cli.formatters import (
-    format_report,
-    output_batch_summary,
-    output_comparison,
-    output_showcase,
+from oci_vision import __version__
+from oci_vision.cli import formatters
+from oci_vision.cli.formatters import console
+from oci_vision.core.client import (
+    DEFAULT_MAX_RESULTS,
+    VisionClient,
+    VisionError,
+    load_oci_config,
+    parse_document_type,
 )
-from oci_vision.core.client import VisionClient
-from oci_vision.core.exports import build_json_report_payload, save_overlay_image, write_html_report
+from oci_vision.core.exports import (
+    build_json_report_payload,
+    default_report_path,
+    save_overlay_image,
+    write_html_report,
+    write_json_report,
+)
 from oci_vision.core.insights import compare_reports, summarize_batch
-from oci_vision.core.models import AnalysisReport, DetectionResult, DocumentResult, TextDetectionResult
-from oci_vision.core.recording import record_fixture, serialize_feature_result
+from oci_vision.core.models import (
+    FEATURES,
+    AnalysisReport,
+    DetectionTruth,
+    DocumentResult,
+    TextDetectionResult,
+)
+from oci_vision.core.recording import record_fixture
 from oci_vision.core.showcase import build_showcase_snapshot, write_showcase_bundle
 from oci_vision.eval import (
     evaluate_detection_result,
@@ -33,8 +49,9 @@ from oci_vision.eval import (
     render_eval_report,
     text_similarity,
 )
-from oci_vision.gallery import load_manifest
+from oci_vision.gallery import get_gallery_path, load_manifest
 from oci_vision.oracle import search_if_enabled, store_report_if_enabled
+from oci_vision.viewer import load_truth
 from oci_vision.workflows import (
     archive_search_workflow,
     inspection_workflow,
@@ -42,593 +59,637 @@ from oci_vision.workflows import (
     shelf_audit_workflow,
 )
 
-console = Console()
-
 app = typer.Typer(
     name="oci-vision",
-    help="OCI Vision AI — image analysis powered by Oracle Cloud Vision.",
-    rich_markup_mode="rich",
+    help="Run OCI Vision on images and see what it found, how sure it was, and where it was wrong. "
+    "Add --demo to any command to replay bundled responses without an OCI account.",
     no_args_is_help=True,
+    add_completion=False,
 )
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+class Format(str, Enum):
+    rich = "rich"
+    json = "json"
+    html = "html"
 
-def _build_client(demo: bool) -> VisionClient:
-    """Create a VisionClient in demo or live mode."""
-    return VisionClient(demo=demo)
+
+class DataFormat(str, Enum):
+    rich = "rich"
+    json = "json"
+
+
+class Workflow(str, Enum):
+    receipt = "receipt"
+    shelf = "shelf"
+    inspection = "inspection"
+    archive_search = "archive-search"
+
+
+def _document_type(name: str) -> str:
+    try:
+        return parse_document_type(name)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+Image = Annotated[
+    str,
+    typer.Argument(help="Local path, oci://bucket/object, or a gallery name with --demo", show_default=False),
+]
+Demo = Annotated[bool, typer.Option("--demo", help="Replay bundled responses; no OCI account needed")]
+Features = Annotated[
+    Optional[str],
+    typer.Option("--features", help=f"Comma-separated: {', '.join(FEATURES)}", show_default="all"),
+]
+ModelId = Annotated[
+    Optional[str],
+    typer.Option("--model-id", help="Custom model OCID; needs one of classification or detection"),
+]
+MaxResults = Annotated[int, typer.Option("--max-results", min=1, help="Most labels or objects to ask for")]
+Output = Annotated[Format, typer.Option("--output-format", "-f", help="Output format")]
+DataOutput = Annotated[DataFormat, typer.Option("--output-format", "-f", help="Output format")]
+OutFile = Annotated[
+    Optional[Path], typer.Option("--output", "-o", help="Write JSON or HTML to this file", show_default=False)
+]
+Preview = Annotated[bool, typer.Option("--preview/--no-preview", help="Draw the image in the terminal")]
+
+DocumentType = Annotated[
+    str,
+    typer.Option(
+        "--document-type",
+        callback=_document_type,
+        help="Which keys to look for: invoice, receipt, passport, payslip…",
+    ),
+]
+
+T = TypeVar("T")
+
+
+def _version(show: bool) -> None:
+    if show:
+        print(f"oci-vision {__version__}")
+        raise typer.Exit
+
+
+@app.callback()
+def main(
+    version: Annotated[
+        bool, typer.Option("--version", callback=_version, is_eager=True, help="Show the version and exit")
+    ] = False,
+) -> None:
+    pass
+
+
+# -- Helpers ---------------------------------------------------------------------------------------
+
+
+def _fail(message: str) -> NoReturn:
+    print_error = typer.style("Error:", fg=typer.colors.RED)
+    typer.echo(f"{print_error} {message}", err=True)
+    raise typer.Exit(code=1)
+
+
+def _run(action: Callable[[], T]) -> T:
+    """Run something that can fail for reasons the user can fix, and say what they are."""
+    try:
+        return action()
+    except (VisionError, OSError, ValueError) as exc:
+        _fail(str(exc))
+
+
+def _check_target(path: Path) -> None:
+    """Refuse a path that cannot be written. Runs before the analysis, which may cost money."""
+    if path.is_dir():
+        _fail(f"{path} is a folder. Give a file name.")
+    existing = next(p for p in (path, *path.absolute().parents) if p.exists())
+    if not os.access(existing, os.W_OK) or (existing != path and not existing.is_dir()):
+        _fail(f"Cannot write to {path}.")
+
+
+def _check_outputs(
+    image: str, output_format: Format, output: Path | None, save_overlay: Path | None = None
+) -> None:
+    if output and output_format is Format.rich:
+        _fail("--output needs --output-format json or html.")
+    if output_format is Format.html:
+        output = output or default_report_path(image, ".html")
+    if output:
+        _check_target(output)
+    if save_overlay:
+        _check_target(save_overlay)
+        if Pillow.registered_extensions().get(save_overlay.suffix.lower()) not in Pillow.SAVE:
+            _fail(f"Cannot save an image as {save_overlay.name}. Use a name ending in .png or .jpg.")
+    if save_overlay or output_format is Format.html:
+        if image.startswith("oci://"):
+            _fail("Drawing needs a local copy of the image. Download it first, or use --output-format json.")
+        if Path(image).suffix.lower() == ".pdf":
+            _fail("PDF pages cannot be drawn. Use --output-format json.")
+
+
+def _show_notices(*reports: AnalysisReport) -> None:
+    for report in reports:
+        for notice in report.notices:
+            typer.echo(f"Note: {report.image_path}: {notice}", err=True)
+
+
+def _print_json(data: Any) -> None:
+    # Not through Rich: it wraps at the terminal width, which breaks strings when piped.
+    print(json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def _output_report(
-    report: AnalysisReport,
-    output_format: str,
-    demo: bool,
+    report: AnalysisReport, output_format: Format, demo: bool, output: Path | None, preview: bool
 ) -> None:
-    """Dispatch the report to the chosen output format."""
-    if output_format == "json":
-        print(json.dumps(build_json_report_payload(report), indent=2))
-    elif output_format == "html":
-        _output_html(report)
+    if output_format is Format.json:
+        if output:
+            console.print(f"Wrote {escape(str(write_json_report(report, output)))}")
+        else:
+            _print_json(build_json_report_payload(report))
+    elif output_format is Format.html:
+        truth = load_truth(report.image_path) if demo and report.detection else None
+        path = _run(lambda: write_html_report(report, output, demo=demo, truth=truth))
+        console.print(f"Wrote {escape(str(path))}")
     else:
-        format_report(report, demo=demo)
+        formatters.format_report(report, demo=demo, preview=preview and console.is_terminal)
+    _show_notices(report)
 
 
-def _output_html(report: AnalysisReport) -> None:
-    """Generate a self-contained HTML report and write it to disk."""
-    out_path = write_html_report(report)
-    console.print(f"[green]HTML report saved to:[/green] {out_path.absolute()}")
+# -- Analysis --------------------------------------------------------------------------------------
 
 
-def _load_eval_payload(kind: str, path: str):
-    payload = Path(path).read_text()
-    if kind == "detection":
-        return DetectionResult.model_validate_json(payload)
-    if kind == "text":
-        return TextDetectionResult.model_validate_json(payload)
-    if kind == "document":
-        return DocumentResult.model_validate_json(payload)
-    raise typer.BadParameter(f"Unsupported eval kind: {kind}")
+@app.command(rich_help_panel="Analyse")
+def analyze(
+    image: Image,
+    demo: Demo = False,
+    features: Features = None,
+    model_id: ModelId = None,
+    document_type: DocumentType = "invoice",
+    threshold: Annotated[
+        float, typer.Option("--threshold", min=0, max=1, help="Hide detections below this confidence")
+    ] = 0.0,
+    max_results: MaxResults = DEFAULT_MAX_RESULTS,
+    output_format: Output = Format.rich,
+    output: OutFile = None,
+    save_overlay: Annotated[
+        Optional[Path], typer.Option("--save-overlay", help="Also save the image with results drawn on it")
+    ] = None,
+    preview: Preview = True,
+) -> None:
+    """Analyse an image with every feature, or the ones you pick."""
+    _check_outputs(image, output_format, output, save_overlay)
+    client = VisionClient(demo=demo)
+    report = _run(
+        lambda: client.analyze(
+            image,
+            features=features or "all",
+            model_id=model_id,
+            threshold=threshold,
+            max_results=max_results,
+            document_type=document_type,
+        )
+    )
+    _output_report(report, output_format, demo, output, preview)
+    run_id = _run(lambda: store_report_if_enabled(report))
+    if run_id and output_format is Format.rich:
+        console.print(f"[dim]Stored run {run_id} in Oracle.[/dim]")
+    if save_overlay:
+        path = _run(lambda: save_overlay_image(report, image, save_overlay))
+        if output_format is not Format.json or output:
+            console.print(f"Wrote {escape(str(path))}")
 
 
-def _run_vision_call(action, *, label: str = "request"):
-    try:
-        return action()
-    except (FileNotFoundError, ValueError) as exc:
-        console.print(f"[red]Error:[/red] {exc}")
-        raise typer.Exit(code=1) from exc
-    except TimeoutError as exc:
-        console.print(f"[red]Error:[/red] {label} timed out: {exc}")
-        raise typer.Exit(code=1) from exc
-    except ConnectionError as exc:
-        console.print(f"[red]Error:[/red] could not reach the OCI Vision service: {exc}")
-        raise typer.Exit(code=1) from exc
-
-
-def _run_single_feature_command(
-    *,
+def _single(
+    feature: str,
     image: str,
     demo: bool,
-    output_format: str,
-    field_name: str,
-    label: str,
-    action,
+    output_format: Format,
+    output: Path | None,
+    preview: bool,
+    model_id: str | None = None,
+    max_results: int = DEFAULT_MAX_RESULTS,
+    document_type: str = "invoice",
 ) -> None:
-    client = _build_client(demo)
-    result = _run_vision_call(lambda: action(client), label=label)
-    report = AnalysisReport(image_path=image, **{field_name: result})
-    _output_report(report, output_format, demo)
-
-
-def _parse_feature_option(features: Optional[str]) -> list[str] | str:
-    if not features:
-        return "all"
-    requested = [feature.strip() for feature in features.split(",") if feature.strip()]
-    return requested or "all"
-
-
-# ---------------------------------------------------------------------------
-# Commands
-# ---------------------------------------------------------------------------
-
-@app.command()
-def analyze(
-    image: str = typer.Argument(..., help="Image path or gallery name (e.g. dog_closeup.jpg)"),
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode (no OCI credentials needed)"),
-    features: Optional[str] = typer.Option(None, "--features", help="Comma-separated features: classification,detection,text,faces,document"),
-    model_id: Optional[str] = typer.Option(None, "--model-id", help="Optional OCI custom model OCID for classification/detection"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich, json, or html"),
-    save_overlay: Optional[str] = typer.Option(None, "--save-overlay", help="Save annotated image to this path"),
-) -> None:
-    """Analyse an image with all OCI Vision AI features."""
-    client = _build_client(demo)
-
-    feat_list = _parse_feature_option(features)
-
-    report = _run_vision_call(
-        lambda: client.analyze(image, features=feat_list, model_id=model_id),
-        label="analysis",
-    )
-    _output_report(report, output_format, demo)
-    stored_run_id = store_report_if_enabled(report)
-    if stored_run_id and output_format not in {"json", "html"}:
-        console.print(f"[dim]Stored run in Oracle:[/dim] {stored_run_id}")
-
-    if save_overlay:
-        _save_overlay(report, image, save_overlay)
-
-
-@app.command()
-def compare(
-    left: str = typer.Argument(..., help="Left image path or gallery name"),
-    right: str = typer.Argument(..., help="Right image path or gallery name"),
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode"),
-    features: Optional[str] = typer.Option(None, "--features", help="Optional comma-separated feature subset"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich or json"),
-) -> None:
-    """Compare two analysis reports side by side."""
-    client = _build_client(demo)
-    feat_list = _parse_feature_option(features)
-
-    left_report = _run_vision_call(
-        lambda: client.analyze(left, features=feat_list),
-        label="left analysis",
-    )
-    right_report = _run_vision_call(
-        lambda: client.analyze(right, features=feat_list),
-        label="right analysis",
-    )
-    output_comparison(compare_reports(left_report, right_report), output_format)
-
-
-@app.command()
-def batch(
-    images: list[str] = typer.Argument(..., help="One or more image paths or gallery names"),
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode"),
-    features: Optional[str] = typer.Option(None, "--features", help="Optional comma-separated feature subset"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich or json"),
-) -> None:
-    """Analyze multiple images and emit an aggregate summary."""
-    client = _build_client(demo)
-    feat_list = _parse_feature_option(features)
-    reports = [
-        _run_vision_call(
-            lambda image=image: client.analyze(image, features=feat_list),
-            label=f"analysis for {image}",
+    _check_outputs(image, output_format, output)
+    report = _run(
+        lambda: VisionClient(demo=demo).analyze(
+            image, [feature], model_id=model_id, max_results=max_results, document_type=document_type
         )
+    )
+    _output_report(report, output_format, demo, output, preview)
+
+
+@app.command(rich_help_panel="Analyse")
+def classify(
+    image: Image,
+    demo: Demo = False,
+    model_id: ModelId = None,
+    max_results: MaxResults = DEFAULT_MAX_RESULTS,
+    output_format: Output = Format.rich,
+    output: OutFile = None,
+    preview: Preview = True,
+) -> None:
+    """Label the whole image."""
+    _single("classification", image, demo, output_format, output, preview, model_id, max_results)
+
+
+@app.command(rich_help_panel="Analyse")
+def detect(
+    image: Image,
+    demo: Demo = False,
+    model_id: ModelId = None,
+    max_results: MaxResults = DEFAULT_MAX_RESULTS,
+    output_format: Output = Format.rich,
+    output: OutFile = None,
+    preview: Preview = True,
+) -> None:
+    """Find objects and where they are."""
+    _single("detection", image, demo, output_format, output, preview, model_id, max_results)
+
+
+@app.command(rich_help_panel="Analyse")
+def ocr(
+    image: Image,
+    demo: Demo = False,
+    output_format: Output = Format.rich,
+    output: OutFile = None,
+    preview: Preview = True,
+) -> None:
+    """Read the text in an image."""
+    _single("text", image, demo, output_format, output, preview)
+
+
+@app.command(rich_help_panel="Analyse")
+def faces(
+    image: Image,
+    demo: Demo = False,
+    output_format: Output = Format.rich,
+    output: OutFile = None,
+    preview: Preview = True,
+) -> None:
+    """Find faces and their landmarks."""
+    _single("faces", image, demo, output_format, output, preview)
+
+
+@app.command(rich_help_panel="Analyse")
+def document(
+    image: Image,
+    demo: Demo = False,
+    output_format: Output = Format.rich,
+    output: OutFile = None,
+    preview: Preview = True,
+    document_type: DocumentType = "invoice",
+) -> None:
+    """Read fields and tables from a document, and check its arithmetic."""
+    _single("document", image, demo, output_format, output, preview, document_type=document_type)
+
+
+@app.command(rich_help_panel="Analyse")
+def compare(
+    left: Image,
+    right: Image,
+    demo: Demo = False,
+    features: Features = None,
+    output_format: DataOutput = DataFormat.rich,
+) -> None:
+    """Show what differs between two images."""
+    client = VisionClient(demo=demo)
+    reports = [
+        _run(lambda image=image: client.analyze(image, features=features or "all")) for image in (left, right)
+    ]
+    comparison = compare_reports(*reports)
+    if output_format is DataFormat.json:
+        _print_json(comparison)
+    else:
+        formatters.format_comparison(comparison, demo=demo)
+    _show_notices(*reports)
+
+
+@app.command(rich_help_panel="Analyse")
+def batch(
+    images: Annotated[
+        list[str], typer.Argument(help="Image paths, oci:// objects or gallery names", show_default=False)
+    ],
+    demo: Demo = False,
+    features: Features = None,
+    max_results: MaxResults = DEFAULT_MAX_RESULTS,
+    output_format: DataOutput = DataFormat.rich,
+) -> None:
+    """Analyse several images and total the results."""
+    client = VisionClient(demo=demo)
+    reports = [
+        _run(lambda image=image: client.analyze(image, features=features or "all", max_results=max_results))
         for image in images
     ]
-    output_batch_summary(summarize_batch(reports), output_format)
-
-
-@app.command()
-def showcase(
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich, json, or html"),
-    output_dir: Optional[str] = typer.Option(None, "--output-dir", help="Optional directory to write a showcase bundle"),
-) -> None:
-    """Run the full demo showcase across gallery assets, comparisons, and workflow packs."""
-    client = _build_client(demo)
-    snapshot, reports = _run_vision_call(
-        lambda: build_showcase_snapshot(client),
-        label="showcase",
-    )
-
-    if output_format == "json":
-        print(json.dumps(snapshot, indent=2))
-        if output_dir:
-            write_showcase_bundle(snapshot, reports, output_dir)
-    elif output_format == "html":
-        bundle = write_showcase_bundle(snapshot, reports, output_dir or "showcase_bundle")
-        console.print(f"[green]Showcase bundle saved to:[/green] {bundle['html']}")
-        return
+    summary = summarize_batch(reports)
+    if output_format is DataFormat.json:
+        _print_json(summary)
     else:
-        output_showcase(snapshot)
-        if output_dir:
-            bundle = write_showcase_bundle(snapshot, reports, output_dir)
-            console.print(f"[green]Showcase bundle saved to:[/green] {bundle['html']}")
+        formatters.format_batch(summary, demo=demo)
+    _show_notices(*reports)
 
 
-@app.command()
-def classify(
-    image: str = typer.Argument(..., help="Image path or gallery name"),
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode"),
-    model_id: Optional[str] = typer.Option(None, "--model-id", help="Optional OCI custom model OCID"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich, json, or html"),
+@app.command("workflow", rich_help_panel="Analyse")
+def workflow_command(
+    kind: Annotated[Workflow, typer.Argument(help="Which workflow to run", show_default=False)],
+    image: Annotated[
+        str, typer.Argument(help="Image, or a comma-separated list for archive-search", show_default=False)
+    ],
+    demo: Demo = False,
+    query: Annotated[Optional[str], typer.Option("--query", help="What archive-search looks for")] = None,
+    document_type: DocumentType = "invoice",
+    output_format: DataOutput = DataFormat.rich,
 ) -> None:
-    """Run image classification only."""
-    _run_single_feature_command(
-        image=image,
-        demo=demo,
-        output_format=output_format,
-        field_name="classification",
-        label="classification",
-        action=lambda client: client.classify(image, model_id=model_id),
-    )
+    """Answer one question: does this receipt add up, what is on this shelf, which document says this."""
+    client = VisionClient(demo=demo)
+    images = [image]
+    if kind is Workflow.archive_search:
+        if not query:
+            raise typer.BadParameter("--query is required for archive-search")
+        images = [part.strip() for part in image.split(",") if part.strip()]
+        summary = _run(
+            lambda: archive_search_workflow(client, images, query=query, document_type=document_type)
+        )
+    elif kind is Workflow.receipt:
+        summary = _run(lambda: receipt_workflow(client, image, document_type=document_type))
+    else:
+        run = {
+            Workflow.shelf: shelf_audit_workflow,
+            Workflow.inspection: inspection_workflow,
+        }[kind]
+        summary = _run(lambda: run(client, image))
+    if output_format is DataFormat.json:
+        _print_json(summary)
+    else:
+        formatters.format_workflow(kind.value, summary, images=images, demo=demo)
 
 
-@app.command()
-def detect(
-    image: str = typer.Argument(..., help="Image path or gallery name"),
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode"),
-    model_id: Optional[str] = typer.Option(None, "--model-id", help="Optional OCI custom model OCID"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich, json, or html"),
-) -> None:
-    """Run object detection only."""
-    _run_single_feature_command(
-        image=image,
-        demo=demo,
-        output_format=output_format,
-        field_name="detection",
-        label="detection",
-        action=lambda client: client.detect_objects(image, model_id=model_id),
-    )
+# -- Evaluation ------------------------------------------------------------------------------------
+
+_EVAL_MODELS: dict[str, type[BaseModel]] = {
+    "detection": DetectionTruth,
+    "text": TextDetectionResult,
+    "document": DocumentResult,
+}
 
 
-@app.command()
-def ocr(
-    image: str = typer.Argument(..., help="Image path or gallery name"),
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich, json, or html"),
-) -> None:
-    """Run text / OCR extraction only."""
-    _run_single_feature_command(
-        image=image,
-        demo=demo,
-        output_format=output_format,
-        field_name="text",
-        label="text detection",
-        action=lambda client: client.detect_text(image),
-    )
+def _load_result(kind: str, path: Path) -> Any:
+    """Read one result. A full report from ``analyze --output-format json`` works too."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "image_path" in data:
+            if data.get(kind) is None:
+                _fail(f"{path} is a report without {kind} results.")
+            data = data[kind]
+        return _EVAL_MODELS[kind].model_validate(data)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(map(str, first["loc"])) or "the top level"
+        _fail(f"{path} is not a {kind} result: {first['msg']} at {where}")
+    except (OSError, ValueError) as exc:  # ValueError covers bad JSON and bad UTF-8.
+        _fail(f"Cannot read {path}: {exc}")
 
 
-@app.command()
-def faces(
-    image: str = typer.Argument(..., help="Image path or gallery name"),
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich, json, or html"),
-) -> None:
-    """Run face detection only."""
-    _run_single_feature_command(
-        image=image,
-        demo=demo,
-        output_format=output_format,
-        field_name="faces",
-        label="face detection",
-        action=lambda client: client.detect_faces(image),
-    )
-
-
-@app.command()
-def document(
-    image: str = typer.Argument(..., help="Image path or gallery name"),
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich, json, or html"),
-) -> None:
-    """Run document AI analysis only."""
-    _run_single_feature_command(
-        image=image,
-        demo=demo,
-        output_format=output_format,
-        field_name="document",
-        label="document analysis",
-        action=lambda client: client.analyze_document(image),
-    )
-
-
-@app.command("eval")
+@app.command("eval", rich_help_panel="Measure")
 def eval_results(
-    kind: str = typer.Argument(..., help="Result kind: detection, text, or document"),
-    prediction_json: str = typer.Argument(..., help="Prediction result JSON path"),
-    truth_json: str = typer.Argument(..., help="Ground-truth result JSON path"),
-    output_format: str = typer.Option("rich", "--output-format", help="Output format: rich, json, or html"),
-    iou_threshold: float = typer.Option(0.5, "--iou-threshold", help="IoU threshold for detection metrics"),
-    html_out: Optional[str] = typer.Option(None, "--html-out", help="Optional HTML output path"),
+    kind: Annotated[str, typer.Argument(help="detection, text or document")] = "detection",
+    prediction_json: Annotated[
+        Optional[Path], typer.Argument(help="Results to score", show_default=False)
+    ] = None,
+    truth_json: Annotated[Optional[Path], typer.Argument(help="Ground truth", show_default=False)] = None,
+    demo: Annotated[
+        bool, typer.Option("--demo", help="Score the recorded street_dogs response against its hand labels")
+    ] = False,
+    iou_threshold: Annotated[
+        float, typer.Option("--iou-threshold", min=0, max=1, help="Overlap needed to count as found")
+    ] = 0.5,
+    output_format: Output = Format.rich,
+    html_out: Annotated[
+        Optional[Path], typer.Option("--html-out", help="Where to write the HTML report")
+    ] = None,
 ) -> None:
-    """Evaluate normalized prediction results against ground truth."""
-    kind = kind.strip().lower()
-    prediction = _load_eval_payload(kind, prediction_json)
-    truth = _load_eval_payload(kind, truth_json)
+    """Score results against ground truth: precision, recall, AP, and which labels were confused."""
+    if kind not in _EVAL_MODELS:
+        raise typer.BadParameter(f"Unknown kind: {kind}. Choose from {', '.join(_EVAL_MODELS)}.")
+    if demo:
+        if kind != "detection" or prediction_json:
+            raise typer.BadParameter("--demo scores the bundled detection example and takes no files.")
+        prediction: Any = VisionClient(demo=True).detect_objects("street_dogs.jpg")
+        truth: Any = load_truth("street_dogs.jpg")
+    elif prediction_json and truth_json:
+        prediction, truth = _load_result(kind, prediction_json), _load_result(kind, truth_json)
+    else:
+        raise typer.BadParameter("Give a prediction file and a truth file, or use --demo.")
 
     if kind == "detection":
-        metrics = evaluate_detection_result(prediction, truth, iou_threshold=iou_threshold)
+        metrics = _run(lambda: evaluate_detection_result(prediction, truth, iou_threshold=iou_threshold))
     elif kind == "text":
         metrics = {
             "text_similarity": text_similarity(prediction, truth),
             "line_accuracy": line_accuracy(prediction, truth),
         }
-    elif kind == "document":
+    else:
         metrics = evaluate_document_result(prediction, truth)
+
+    if output_format is Format.json:
+        _print_json(metrics)
+    elif output_format is Format.html:
+        path = html_out or Path(f"eval_{kind}.html")
+        _check_target(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(render_eval_report(kind, metrics), encoding="utf-8")
+        console.print(f"Wrote {escape(str(path))}")
     else:
-        raise typer.BadParameter(f"Unsupported eval kind: {kind}")
-
-    if output_format == "json":
-        print(json.dumps(metrics, indent=2))
-        return
-
-    if output_format == "html":
-        html_text = render_eval_report(kind, metrics)
-        out_path = Path(html_out or f"eval_{kind}.html")
-        out_path.write_text(html_text)
-        console.print(f"[green]Evaluation report saved to:[/green] {out_path}")
-        return
-
-    console.print(Panel.fit(f"OCI Vision eval: {kind}", border_style="cyan"))
-    for key, value in metrics.items():
-        console.print(f"[bold]{key}:[/bold] {value}")
+        formatters.format_evaluation(kind, metrics)
 
 
-@app.command("search-runs")
-def search_runs_command(
-    query: str = typer.Argument(..., help="Semantic search query"),
-    limit: int = typer.Option(5, "--limit", help="Maximum number of results"),
+# -- Interfaces ------------------------------------------------------------------------------------
+
+
+@app.command(rich_help_panel="Look")
+def web(
+    host: Annotated[
+        str, typer.Option("--host", help="Address to listen on; 0.0.0.0 for every network this machine is on")
+    ] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="Port to listen on")] = 8000,
+    allow_host: Annotated[
+        Optional[list[str]],
+        typer.Option(
+            "--allow-host",
+            help="Host name people may use to open the studio, such as studio.example.com. Repeatable. "
+            "localhost and IP addresses always work.",
+        ),
+    ] = None,
+    demo: Demo = False,
 ) -> None:
-    """Search Oracle-backed stored runs when Oracle integration is enabled."""
-    results = search_if_enabled(query, limit=limit)
-    if not results:
-        console.print("[]")
-        return
-    console.print(json.dumps(results, indent=2))
+    """Open the studio in a browser."""
+    import uvicorn
 
-
-@app.command("workflow")
-def workflow_command(
-    kind: str = typer.Argument(..., help="Workflow kind: receipt, shelf, inspection, archive-search"),
-    image: str = typer.Argument(..., help="Image path or comma-separated image list for archive-search"),
-    demo: bool = typer.Option(False, "--demo", help="Use demo mode"),
-    query: Optional[str] = typer.Option(None, "--query", help="Archive-search query"),
-) -> None:
-    """Run an opinionated workflow pack."""
-    client = _build_client(demo)
-    kind = kind.strip().lower()
-
-    if kind == "receipt":
-        summary = _run_vision_call(lambda: receipt_workflow(client, image), label="receipt workflow")
-    elif kind == "shelf":
-        summary = _run_vision_call(lambda: shelf_audit_workflow(client, image), label="shelf workflow")
-    elif kind == "inspection":
-        summary = _run_vision_call(lambda: inspection_workflow(client, image), label="inspection workflow")
-    elif kind == "archive-search":
-        if not query:
-            raise typer.BadParameter("--query is required for archive-search")
-        summary = _run_vision_call(
-            lambda: archive_search_workflow(
-                client,
-                [part.strip() for part in image.split(",") if part.strip()],
-                query=query,
-            ),
-            label="archive-search workflow",
-        )
-    else:
-        raise typer.BadParameter(f"Unsupported workflow kind: {kind}")
-
-    console.print(json.dumps(summary, indent=2))
-
-
-@app.command("record-demo")
-def record_demo(
-    image: str = typer.Argument(..., help="Image path to register in the gallery"),
-    feature: str = typer.Option(..., "--feature", help="Feature name: classification, detection, text, faces, or document"),
-    response_json: Optional[str] = typer.Option(None, "--response-json", help="Existing JSON response file to import instead of calling OCI"),
-    image_id: Optional[str] = typer.Option(None, "--image-id", help="Gallery image id (defaults to file stem)"),
-    description: Optional[str] = typer.Option(None, "--description", help="Gallery description"),
-    gallery_root: Optional[str] = typer.Option(None, "--gallery-root", help="Override gallery root for writing fixtures"),
-) -> None:
-    """Record a new demo fixture into the gallery."""
-    image_path = Path(image)
-    if not image_path.is_file():
-        console.print(f"[red]Error:[/red] image not found: {image}")
-        raise typer.Exit(code=1)
-
-    feature = feature.strip().lower()
-    if feature not in {"classification", "detection", "text", "faces", "document"}:
-        console.print(f"[red]Error:[/red] unsupported feature: {feature}")
-        raise typer.Exit(code=1)
-
-    if response_json:
-        response_payload = json.loads(Path(response_json).read_text())
-    else:
-        client = VisionClient(demo=False)
-        if feature == "classification":
-            result = _run_vision_call(
-                lambda: client.classify(str(image_path)),
-                label="classification",
-            )
-        elif feature == "detection":
-            result = _run_vision_call(
-                lambda: client.detect_objects(str(image_path)),
-                label="detection",
-            )
-        elif feature == "text":
-            result = _run_vision_call(lambda: client.detect_text(str(image_path)), label="text detection")
-        elif feature == "faces":
-            result = _run_vision_call(lambda: client.detect_faces(str(image_path)), label="face detection")
-        else:
-            result = _run_vision_call(
-                lambda: client.analyze_document(str(image_path)),
-                label="document analysis",
-            )
-
-        if result is None:
-            console.print(f"[red]Error:[/red] OCI returned no result for feature: {feature}")
-            raise typer.Exit(code=1)
-
-        response_payload = serialize_feature_result(feature, result)
-
-    entry = record_fixture(
-        image_path=image_path,
-        feature=feature,
-        response_payload=response_payload,
-        gallery_root=Path(gallery_root) if gallery_root else None,
-        image_id=image_id,
-        description=description,
-    )
+    from oci_vision.web.app import create_app
 
     console.print(
-        f"[green]Recorded fixture[/green] [bold]{entry['id']}[/bold] "
-        f"for feature [bold]{feature}[/bold]"
+        f"OCI Vision studio on [bold]http://{host}:{port}[/bold], {'demo' if demo else 'live'} mode. Ctrl+C stops it."
+    )
+    if host not in {"127.0.0.1", "localhost", "::1"} and not demo:
+        console.print(
+            "[yellow]Anyone who can reach this address can run billed OCI calls. There is no login.[/yellow]"
+        )
+    uvicorn.run(
+        create_app(demo=demo, allowed_hosts=[host, *(allow_host or [])]),
+        host=host,
+        port=port,
+        log_level="warning",
     )
 
 
-@app.command()
-def gallery() -> None:
-    """List curated demo images with descriptions and example commands."""
-    manifest = load_manifest()
-
-    table = Table(title="[bold cyan]OCI Vision AI — Demo Gallery[/bold cyan]", border_style="cyan")
-    table.add_column("ID", style="bold")
-    table.add_column("Filename")
-    table.add_column("Description")
-    table.add_column("Features")
-    table.add_column("Example Command", style="dim")
-
-    for entry in manifest["images"]:
-        table.add_row(
-            entry["id"],
-            entry["filename"],
-            entry.get("description", ""),
-            ", ".join(entry.get("features", [])),
-            f"oci-vision analyze {entry['filename']} --demo",
-        )
-
-    console.print()
-    console.print(table)
-    console.print()
-
-
-@app.command()
-def config(
-    demo: bool = typer.Option(False, "--demo", help="Check demo mode availability"),
-    profile: Optional[str] = typer.Option(None, "--profile", help="OCI config profile to validate"),
-) -> None:
-    """Validate OCI credentials or check demo mode status."""
-    if demo:
-        console.print(Panel(
-            "[bold green]Demo mode is always available.[/bold green]\n"
-            "No OCI credentials required.\n\n"
-            "Try: [dim]oci-vision analyze dog_closeup.jpg --demo[/dim]",
-            title="[bold cyan]Configuration Check[/bold cyan]",
-            border_style="cyan",
-        ))
-        return
-
-    # Validate OCI credentials
-    try:
-        import oci
-        cfg = oci.config.from_file(profile_name=profile) if profile else oci.config.from_file()
-        oci.config.validate_config(cfg)
-        console.print(Panel(
-            f"[bold green]OCI configuration is valid.[/bold green]\n"
-            f"Tenancy: {cfg.get('tenancy', 'N/A')}\n"
-            f"Region:  {cfg.get('region', 'N/A')}\n"
-            f"User:    {cfg.get('user', 'N/A')}",
-            title="[bold cyan]OCI Credentials[/bold cyan]",
-            border_style="green",
-        ))
-    except ImportError:
-        console.print("[red]Error:[/red] oci package not installed. Install with: pip install oci")
-        raise typer.Exit(code=1)
-    except Exception as exc:
-        console.print(f"[red]Error:[/red] {exc}")
-        raise typer.Exit(code=1)
-
-
-@app.command()
-def web(
-    host: str = typer.Option("127.0.0.1", "--host", help="Bind address"),
-    port: int = typer.Option(8000, "--port", help="Port number"),
-    demo: bool = typer.Option(False, "--demo", help="Start in demo mode"),
-) -> None:
-    """Launch the web dashboard."""
-    try:
-        import uvicorn
-        from oci_vision.web.app import create_app
-
-        console.print(f"[bold cyan]Starting OCI Vision AI web dashboard[/bold cyan] on {host}:{port}")
-        mode = "demo" if demo else "live"
-        console.print(f"Mode: [bold]{mode}[/bold]")
-        uvicorn.run(
-            create_app(demo=demo),
-            host=host,
-            port=port,
-            reload=False,
-        )
-    except ImportError:
-        console.print("[red]Error:[/red] uvicorn not installed. Install with: pip install uvicorn")
-        raise typer.Exit(code=1)
-
-
-@app.command()
+@app.command(rich_help_panel="Look")
 def cockpit(
-    demo: bool = typer.Option(False, "--demo", help="Start the cockpit in demo mode"),
-    image: Optional[str] = typer.Option(None, "--image", help="Optional initial image or gallery filename"),
-    features: Optional[str] = typer.Option(None, "--features", help="Optional comma-separated feature selection"),
-    workflow: Optional[str] = typer.Option(None, "--workflow", help="Optional workflow to auto-run: receipt, shelf, inspection, archive-search"),
-    query: Optional[str] = typer.Option(None, "--query", help="Archive-search query or initial workflow query"),
-    screenshot: Optional[str] = typer.Option(None, "--screenshot", help="Write a deterministic SVG cockpit screenshot and exit"),
+    demo: Demo = False,
+    image: Annotated[Optional[str], typer.Option("--image", help="Image to start with")] = None,
+    features: Features = None,
+    workflow: Annotated[
+        Optional[Workflow], typer.Option("--workflow", help="Workflow to run at start")
+    ] = None,
+    query: Annotated[Optional[str], typer.Option("--query", help="What archive-search looks for")] = None,
+    document_type: DocumentType = "invoice",
+    screenshot: Annotated[
+        Optional[Path], typer.Option("--screenshot", help="Write an SVG screenshot and exit")
+    ] = None,
 ) -> None:
-    """Launch the interactive demo cockpit or capture a deterministic screenshot."""
-    if screenshot and Path(screenshot).suffix.lower() != ".svg":
-        raise typer.BadParameter("Textual screenshots are SVG files. Please use a .svg output path.")
+    """Open the terminal inspector."""
+    from oci_vision.tui.app import CockpitConfig, VisionCockpitApp, capture_cockpit_screenshot
 
-    if workflow and workflow.strip().lower() == "archive-search" and not query:
+    if screenshot and screenshot.suffix.lower() != ".svg":
+        raise typer.BadParameter("Screenshots are SVG files. Use a path ending in .svg.")
+    if workflow is Workflow.archive_search and not query:
         raise typer.BadParameter("--query is required for archive-search")
-
-    try:
-        from oci_vision.tui.app import CockpitConfig, VisionCockpitApp, capture_cockpit_screenshot
-        from oci_vision.tui.services import ALL_FEATURES, WORKFLOW_NAMES
-    except ImportError as exc:
-        console.print(
-            "[red]Error:[/red] cockpit mode requires the [bold]textual[/bold] dependency. "
-            "Install with: [dim]python -m pip install -e .[/dim]"
-        )
-        raise typer.Exit(code=1) from exc
-
-    parsed_features = [part.strip() for part in features.split(",") if part.strip()] if features else None
-    if parsed_features is not None:
-        invalid_features = [feature for feature in parsed_features if feature not in ALL_FEATURES]
-        if invalid_features:
-            raise typer.BadParameter(
-                f"Unsupported feature(s): {', '.join(invalid_features)}. Valid choices: {', '.join(ALL_FEATURES)}"
-            )
-        if not parsed_features:
-            raise typer.BadParameter("--features must include at least one valid feature")
-
-    if workflow and workflow.strip().lower() not in WORKFLOW_NAMES:
-        raise typer.BadParameter(
-            f"Unsupported workflow: {workflow}. Valid choices: {', '.join(WORKFLOW_NAMES)}"
-        )
+    if screenshot:
+        _check_target(screenshot)
 
     config = CockpitConfig(
         demo=demo,
         image=image,
-        features=parsed_features,
-        workflow=workflow,
+        features=features,
+        workflow=workflow.value if workflow else None,
         query=query,
-        screenshot_path=screenshot,
+        document_type=document_type,
+    )
+    if screenshot:
+        console.print(f"Wrote {escape(str(_run(lambda: capture_cockpit_screenshot(config, screenshot))))}")
+    else:
+        _run(lambda: VisionCockpitApp(config)).run()
+
+
+@app.command(rich_help_panel="Look")
+def gallery() -> None:
+    """List the images bundled for --demo."""
+    console.print()
+    for entry in load_manifest()["images"]:
+        note = "recorded OCI response" if entry["provenance"]["kind"] == "recorded" else "stand-in data"
+        console.print(f"[bold]{entry['filename']}[/bold]  [dim]{', '.join(entry['features'])}; {note}[/dim]")
+        console.print(f"  {escape(entry['description'])}")
+    console.print("\n[dim]Try:[/dim] oci-vision analyze street_dogs.jpg --demo\n")
+
+
+@app.command(rich_help_panel="Look")
+def showcase(
+    demo: Demo = False,
+    output_format: DataOutput = DataFormat.rich,
+    output_dir: Annotated[
+        Optional[Path], typer.Option("--output-dir", "-o", help="Write a static copy of the studio here")
+    ] = None,
+) -> None:
+    """Analyse the whole gallery, and optionally publish it as a static site."""
+    if output_dir:
+        _check_target(output_dir / "index.html")
+    snapshot, reports = _run(lambda: build_showcase_snapshot(VisionClient(demo=demo)))
+    if output_format is DataFormat.json:
+        _print_json(snapshot)
+    else:
+        formatters.format_showcase(snapshot)
+    if output_dir:
+        index = _run(lambda: write_showcase_bundle(snapshot, reports, output_dir))
+        if output_format is DataFormat.rich:
+            console.print(f"Wrote {escape(str(index))}")
+
+
+# -- Setup -----------------------------------------------------------------------------------------
+
+
+@app.command(rich_help_panel="Set up")
+def config(
+    demo: Demo = False,
+    profile: Annotated[Optional[str], typer.Option("--profile", help="Profile in ~/.oci/config")] = None,
+) -> None:
+    """Check that OCI credentials are ready for live mode."""
+    if demo:
+        console.print("Demo mode needs no credentials. Try: oci-vision analyze street_dogs.jpg --demo")
+        return
+    settings = _run(lambda: load_oci_config(profile))
+    console.print(
+        f"OCI configuration is valid.\n  Region   {settings['region']}\n  Tenancy  {settings['tenancy']}\n  User     {settings.get('user', 'n/a')}"
     )
 
+
+@app.command("record-demo", rich_help_panel="Set up")
+def record_demo(
+    image: Annotated[Path, typer.Argument(help="Image to add to the gallery", show_default=False)],
+    feature: Annotated[str, typer.Option("--feature", help=f"One of: {', '.join(FEATURES)}")],
+    response_json: Annotated[
+        Optional[Path],
+        typer.Option("--response-json", help="Use this saved OCI response instead of calling OCI"),
+    ] = None,
+    image_id: Annotated[
+        Optional[str], typer.Option("--image-id", help="Gallery id", show_default="file name")
+    ] = None,
+    description: Annotated[Optional[str], typer.Option("--description", help="Gallery description")] = None,
+    gallery_root: Annotated[
+        Optional[Path],
+        typer.Option("--gallery-root", help="Write to this gallery instead of the bundled one"),
+    ] = None,
+) -> None:
+    """Record a real OCI response so --demo can replay it."""
+    if feature not in FEATURES:
+        raise typer.BadParameter(f"Unknown feature: {feature}. Choose from {', '.join(FEATURES)}.")
+    if not image.is_file():
+        _fail(f"Image file not found: {image}")
+    if image_id and Path(image_id).name != image_id:
+        raise typer.BadParameter("--image-id becomes part of a file name, so it cannot contain a folder.")
+    if response_json:
+        payload = _run(lambda: json.loads(response_json.read_text(encoding="utf-8")))
+    else:
+        _check_target((gallery_root or get_gallery_path()) / "manifest.json")
+        payload = _run(lambda: VisionClient().raw(str(image), [feature]))[feature]
     try:
-        if screenshot:
-            out_path = capture_cockpit_screenshot(config)
-            console.print(f"[green]Cockpit screenshot saved to:[/green] {out_path}")
-            return
+        entry = record_fixture(
+            image_path=image,
+            feature=feature,
+            response_payload=payload,
+            gallery_root=gallery_root,
+            image_id=image_id,
+            description=description,
+        )
+    except (AttributeError, KeyError, TypeError, ValidationError) as exc:
+        _fail(f"That is not an OCI {feature} response: {exc}")
+    except OSError as exc:
+        _fail(str(exc))
+    console.print(f"Recorded {feature} for {escape(entry['id'])}.")
 
-        VisionCockpitApp(config).run()
-    except ValueError as exc:
-        console.print(f"[red]Error:[/red] {exc}")
-        raise typer.Exit(code=1)
+
+@app.command("search-runs", rich_help_panel="Set up")
+def search_runs_command(
+    query: Annotated[str, typer.Argument(help="Words to look for", show_default=False)],
+    limit: Annotated[int, typer.Option("--limit", min=1, max=100, help="Most results to return")] = 5,
+) -> None:
+    """Search runs stored in Oracle Database, as JSON. Empty unless storage is enabled."""
+    results = _run(lambda: search_if_enabled(query, limit=limit))
+    _print_json(results)
+    if not results:
+        print(
+            "No stored runs. Set OCI_VISION_ENABLE_ORACLE=1 and the OCI_VISION_ORACLE_* variables to store them.",
+            file=sys.stderr,
+        )
 
 
-# ---------------------------------------------------------------------------
-# Overlay saving helper
-# ---------------------------------------------------------------------------
-
-def _save_overlay(report: AnalysisReport, image_path: str, output_path: str) -> None:
-    """Save annotated image with visual overlays."""
-    try:
-        out_path = save_overlay_image(report, image_path, output_path)
-        console.print(f"[green]Overlay saved to:[/green] {out_path}")
-    except Exception as exc:
-        console.print(f"[yellow]Warning:[/yellow] Could not save overlay: {exc}")
+if __name__ == "__main__":
+    app()

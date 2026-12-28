@@ -1,531 +1,351 @@
-"""VisionClient — unified public API for OCI Vision AI.
+"""One client for OCI Vision and Document Understanding, live or replayed.
 
-When ``demo=True`` every call is served from the bundled gallery cache
-(no OCI credentials required).  When ``demo=False`` the real OCI Vision
-service is called and results are parsed into the same Pydantic models.
+``VisionClient(demo=True)`` replays the bundled responses with no credentials and no network.
+``VisionClient()`` calls OCI. Both go through the same parser and return the same models.
 """
 
 from __future__ import annotations
 
 import base64
+import io
+import os
 import time
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageOps
 
 from oci_vision.core.demo import DemoClient
 from oci_vision.core.models import (
     AnalysisReport,
-    BoundingPolygon,
-    ClassificationLabel,
     ClassificationResult,
-    DetectedFace,
-    DetectedObject,
     DetectionResult,
     DocumentResult,
     FaceDetectionResult,
-    FaceLandmark,
     TextDetectionResult,
-    TextLine,
-    TextWord,
-    Vertex,
+    parse_features,
 )
+from oci_vision.core.parsing import PARSERS, response_errors
+
+# Oracle documents no maximum. The bundled recording holds 130 labels, so this many is accepted.
+DEFAULT_MAX_RESULTS = 130
+DOCUMENT_TYPES = (
+    "INVOICE",
+    "RECEIPT",
+    "RESUME",
+    "TAX_FORM",
+    "DRIVER_LICENSE",
+    "PASSPORT",
+    "BANK_STATEMENT",
+    "CHECK",
+    "PAYSLIP",
+    "HEALTH_INSURANCE_ID",
+    "OTHERS",
+)
+_TITLES = {"vision": "OCI Vision", "document": "OCI Document Understanding"}
+# From the "Limits" page of each service: megabytes per file, and formats.
+_LIMITS = {"vision": (5, ("JPEG", "PNG")), "document": (8, ("JPEG", "PNG", "PDF", "TIFF"))}
+_ORIENTATION = 0x0112
+
+
+class VisionError(RuntimeError):
+    """A live call that could not be made or was refused, with advice on what to change."""
+
+
+def parse_document_type(name: str) -> str:
+    """``bank-statement`` is ``BANK_STATEMENT``. Raises ``ValueError`` on a type OCI does not know."""
+    key = name.strip().upper().replace("-", "_")
+    if key not in DOCUMENT_TYPES:
+        known = ", ".join(DOCUMENT_TYPES).lower().replace("_", "-")
+        raise ValueError(f"Unknown document type: {name}. Choose from {known}.")
+    return key
+
+
+def _read_upload(path: Path, service: str) -> bytes:
+    """Read a local file, refusing what the service would reject after the upload."""
+    megabytes, formats = _LIMITS[service]
+    data = path.read_bytes()
+    if data.startswith(b"%PDF"):
+        kind = "PDF"
+    else:
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                kind = image.format
+                # Services, browsers and Pillow disagree about the EXIF orientation tag, so turn the
+                # pixels upright here and wherever the file is drawn. Both then share one set of axes.
+                if kind in {"JPEG", "PNG"} and image.getexif().get(_ORIENTATION, 1) != 1:
+                    buffer = io.BytesIO()
+                    ImageOps.exif_transpose(image).save(buffer, format=kind, quality=95)
+                    data = buffer.getvalue()
+        except (OSError, Image.DecompressionBombError) as exc:
+            raise ValueError(f"Cannot read {path.name} as an image: {exc}") from exc
+    if kind not in formats:
+        raise ValueError(f"{path.name} is {kind}. {_TITLES[service]} reads {', '.join(formats)}.")
+    if len(data) > megabytes * 1024 * 1024:
+        raise ValueError(
+            f"{path.name} is {len(data) / 1024 / 1024:.1f} MB. {_TITLES[service]} takes up to {megabytes} MB."
+        )
+    return data
+
+
+@contextmanager
+def _readable_errors(title: str, policy: str) -> Iterator[None]:
+    """Turn SDK exceptions into a ``VisionError`` that says what to change."""
+    import oci
+
+    try:
+        yield
+    except oci.exceptions.ServiceError as exc:
+        advice = {
+            401: " Check the API key and fingerprint in ~/.oci/config.",
+            404: f" Check the compartment OCID, and that a policy allows your group to use {policy}.",
+            429: " The tenancy is being throttled. Try again shortly.",
+        }.get(exc.status, "")
+        raise VisionError(f"{title} returned {exc.status} {exc.code}: {exc.message}.{advice}") from exc
+    except oci.exceptions.BaseRequestException as exc:
+        raise VisionError(f"Could not reach {title}: {exc}") from exc
+    except oci.exceptions.ClientError as exc:
+        raise VisionError(f"OCI credentials are not usable: {exc}. Check ~/.oci/config.") from exc
+
+
+def load_oci_config(profile: str | None = None) -> dict[str, Any]:
+    """Read ``~/.oci/config``, honouring ``OCI_CLI_CONFIG_FILE`` and ``OCI_CLI_PROFILE`` like the OCI CLI."""
+    try:
+        import oci
+    except ImportError as exc:
+        raise VisionError("Live mode needs the OCI SDK. Install it with: pip install -e '.[live]'") from exc
+
+    path = os.getenv("OCI_CLI_CONFIG_FILE") or oci.config.DEFAULT_LOCATION
+    name = profile or os.getenv("OCI_CLI_PROFILE") or oci.config.DEFAULT_PROFILE
+    try:
+        config = oci.config.from_file(path, name)
+        oci.config.validate_config(config)
+    except (
+        oci.exceptions.ConfigFileNotFound,
+        oci.exceptions.ProfileNotFound,
+        oci.exceptions.InvalidConfig,
+    ) as exc:
+        raise VisionError(
+            f"OCI credentials are not usable: {exc}. Run `oci setup config`, or add --demo."
+        ) from exc
+    return config
 
 
 class VisionClient:
-    """Unified OCI Vision client that works in demo and live modes.
+    """Analyse images with OCI Vision.
 
     Parameters
     ----------
-    config : optional
-        An ``oci.config.Config`` dict.  When *None* (the default) and
-        ``demo=False``, ``oci.config.from_file()`` is used automatically.
-    demo : bool
-        When *True*, all calls are routed to :class:`DemoClient` (offline,
-        no credentials needed).
-    compartment_id : str | None
-        OCI compartment OCID used for live API calls.  Ignored in demo mode.
+    config:
+        An OCI SDK config dict. Read from ``~/.oci/config`` on the first live call when omitted.
+    demo:
+        Replay bundled responses instead of calling OCI.
+    compartment_id:
+        Compartment to bill. Defaults to ``OCI_VISION_COMPARTMENT_ID``, then the tenancy root.
+    profile:
+        Profile in ``~/.oci/config``. Defaults to ``OCI_CLI_PROFILE``, then ``DEFAULT``.
     """
 
     def __init__(
         self,
-        config: dict | None = None,
+        config: dict[str, Any] | None = None,
         demo: bool = False,
         compartment_id: str | None = None,
-    ):
-        self._demo = demo
-        self._compartment_id = compartment_id
-        self._demo_client: DemoClient | None = None
-        self._oci_client = None  # lazily initialised
-
-        if demo:
-            self._demo_client = DemoClient()
-        else:
-            self._config = config
-
-    # ------------------------------------------------------------------
-    # Properties
-    # ------------------------------------------------------------------
+        profile: str | None = None,
+    ) -> None:
+        self._demo_client = DemoClient() if demo else None
+        self._config = config
+        self._profile = profile
+        self._compartment_id = compartment_id or os.getenv("OCI_VISION_COMPARTMENT_ID")
+        self._clients: dict[str, Any] = {}
 
     @property
     def is_demo(self) -> bool:
-        """Return *True* when the client operates in demo mode."""
-        return self._demo
+        return self._demo_client is not None
 
-    # ------------------------------------------------------------------
-    # Private helpers — live OCI path
-    # ------------------------------------------------------------------
+    # -- Public API --------------------------------------------------------
 
-    def _ensure_oci_client(self):
-        """Lazy-initialise the OCI AI Vision client (live mode only)."""
-        if self._oci_client is not None:
-            return
-        import oci  # noqa: delayed import so demo mode never needs oci
+    def analyze(
+        self,
+        image: str | Path,
+        features: str | Iterable[str] = "all",
+        *,
+        model_id: str | None = None,
+        max_results: int = DEFAULT_MAX_RESULTS,
+        threshold: float = 0.0,
+        document_type: str = "INVOICE",
+    ) -> AnalysisReport:
+        """Run any set of features and return one report.
 
-        cfg = self._config or oci.config.from_file()
-        self._oci_client = oci.ai_vision.AIServiceVisionClient(cfg)
-        if self._compartment_id is None:
-            self._compartment_id = cfg.get("tenancy")
-
-    @staticmethod
-    def _parse_image_source(image: str) -> tuple[str, dict]:
-        """Classify *image* and return ``(kind, details)``.
-
-        ``kind`` is one of ``"object_storage"`` or ``"inline"``.
+        ``image`` is a local path, ``oci://bucket/object`` or ``oci://bucket@namespace/object``.
+        ``model_id`` selects a custom model, for classification or for detection but not both.
+        ``max_results`` caps labels and objects; ``report.notices`` says when it cut objects short.
+        ``threshold`` drops detections below that confidence. ``document_type`` tells Document
+        Understanding which keys to look for, and is one of ``DOCUMENT_TYPES``.
         """
-        if image.startswith("oci://"):
-            # oci://bucket/object_name
-            without_prefix = image[len("oci://"):]
-            bucket, _, obj_name = without_prefix.partition("/")
-            return "object_storage", {"bucket": bucket, "object_name": obj_name}
-
-        # Local file path — read & base64-encode
-        path = Path(image)
-        if path.is_file():
-            data = base64.b64encode(path.read_bytes()).decode()
-            return "inline", {"data": data}
-
-        raise FileNotFoundError(f"Image file not found: {image}")
-
-    def _build_image_details(self, image: str):
-        """Build the OCI SDK image-details object for *image*."""
-        import oci.ai_vision.models as vm  # noqa: delayed import
-
-        kind, info = self._parse_image_source(image)
-        if kind == "object_storage":
-            namespace = self._get_namespace()
-            return vm.ObjectStorageImageDetails(
-                source="OBJECT_STORAGE",
-                namespace_name=namespace,
-                bucket_name=info["bucket"],
-                object_name=info["object_name"],
+        image = str(image)
+        start = time.monotonic()
+        raw = self.raw(
+            image, features, model_id=model_id, max_results=max_results, document_type=document_type
+        )
+        results = {name: PARSERS[name](payload) for name, payload in raw.items()}
+        notices = []
+        # Labels are ranked, so a cap only trims the weakest. Missing objects make a count wrong.
+        if "detection" in results and len(results["detection"].objects) >= max_results:
+            notices.append(
+                f"Stopped at {max_results} objects, the limit for this run. There may be more; raise max_results."
             )
-        return vm.InlineImageDetails(
-            source="INLINE",
-            data=info["data"],
+        if "classification" in results:
+            results["classification"].labels = results["classification"].labels[:max_results]
+        if "detection" in results:
+            results["detection"].objects = results["detection"].above_threshold(threshold)[:max_results]
+        # Image features share one response, so the same error would otherwise repeat per feature.
+        errors = list(dict.fromkeys(error for payload in raw.values() for error in response_errors(payload)))
+        return AnalysisReport(
+            image_path=image,
+            errors=errors,
+            notices=notices,
+            elapsed_seconds=round(time.monotonic() - start, 3),
+            **results,
         )
-
-    def _build_document_details(self, image: str):
-        """Build the OCI SDK document-details object for *image*."""
-        import oci.ai_vision.models as vm  # noqa: delayed import
-
-        kind, info = self._parse_image_source(image)
-        if kind == "object_storage":
-            namespace = self._get_namespace()
-            return vm.ObjectStorageDocumentDetails(
-                source="OBJECT_STORAGE",
-                namespace_name=namespace,
-                bucket_name=info["bucket"],
-                object_name=info["object_name"],
-            )
-        return vm.InlineDocumentDetails(
-            source="INLINE",
-            data=info["data"],
-        )
-
-    def _get_namespace(self) -> str:
-        """Fetch the Object Storage namespace for the current tenancy."""
-        import oci  # noqa: delayed import
-
-        cfg = self._config or oci.config.from_file()
-        os_client = oci.object_storage.ObjectStorageClient(cfg)
-        return os_client.get_namespace().data
-
-    # ------------------------------------------------------------------
-    # Live response parsing
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _build_classification_feature(*, max_results: int = 25, model_id: str | None = None):
-        import oci.ai_vision.models as vm
-
-        return vm.ImageClassificationFeature(
-            feature_type="IMAGE_CLASSIFICATION",
-            max_results=max_results,
-            model_id=model_id,
-        )
-
-    @staticmethod
-    def _build_detection_feature(*, max_results: int = 25, model_id: str | None = None):
-        import oci.ai_vision.models as vm
-
-        return vm.ImageObjectDetectionFeature(
-            feature_type="OBJECT_DETECTION",
-            max_results=max_results,
-            model_id=model_id,
-        )
-
-    @staticmethod
-    def _build_text_feature():
-        import oci.ai_vision.models as vm
-
-        return vm.ImageTextDetectionFeature(feature_type="TEXT_DETECTION")
-
-    @staticmethod
-    def _parse_classification(resp) -> ClassificationResult:
-        labels = [
-            ClassificationLabel(name=l.name, confidence=l.confidence)
-            for l in resp.labels
-        ]
-        return ClassificationResult(
-            model_version=resp.image_classification_model_version or "live",
-            labels=labels,
-        )
-
-    @staticmethod
-    def _parse_detection(resp) -> DetectionResult:
-        objects = []
-        for o in resp.image_objects:
-            verts = [
-                Vertex(x=v.x, y=v.y)
-                for v in o.bounding_polygon.normalized_vertices
-            ]
-            objects.append(
-                DetectedObject(
-                    name=o.name,
-                    confidence=o.confidence,
-                    bounding_polygon=BoundingPolygon(normalized_vertices=verts),
-                )
-            )
-        return DetectionResult(
-            model_version=resp.object_detection_model_version or "live",
-            objects=objects,
-        )
-
-    @staticmethod
-    def _parse_text(resp) -> TextDetectionResult | None:
-        """Parse text detection from a live OCI response."""
-        if resp.image_text is None:
-            return None
-
-        words = [
-            TextWord(
-                text=word.text,
-                confidence=word.confidence,
-                bounding_polygon=BoundingPolygon(
-                    normalized_vertices=[
-                        Vertex(x=vertex.x, y=vertex.y)
-                        for vertex in word.bounding_polygon.normalized_vertices
-                    ]
-                ),
-            )
-            for word in (resp.image_text.words or [])
-        ]
-
-        lines = []
-        for line in resp.image_text.lines or []:
-            lines.append(
-                TextLine(
-                    text=line.text,
-                    confidence=line.confidence,
-                    bounding_polygon=BoundingPolygon(
-                        normalized_vertices=[
-                            Vertex(x=vertex.x, y=vertex.y)
-                            for vertex in line.bounding_polygon.normalized_vertices
-                        ]
-                    ),
-                    words=[
-                        words[index]
-                        for index in (line.word_indexes or [])
-                        if 0 <= index < len(words)
-                    ],
-                )
-            )
-
-        return TextDetectionResult(
-            model_version=resp.text_detection_model_version or "live",
-            lines=lines,
-        )
-
-    @staticmethod
-    def _parse_faces(resp) -> FaceDetectionResult | None:
-        """Parse face detection from a live OCI response."""
-        if not resp.detected_faces:
-            return None
-
-        faces = []
-        for face in resp.detected_faces:
-            faces.append(
-                DetectedFace(
-                    confidence=face.confidence,
-                    bounding_polygon=BoundingPolygon(
-                        normalized_vertices=[
-                            Vertex(x=vertex.x, y=vertex.y)
-                            for vertex in face.bounding_polygon.normalized_vertices
-                        ]
-                    ),
-                    landmarks=[
-                        FaceLandmark(type=landmark.type, x=landmark.x, y=landmark.y)
-                        for landmark in (face.landmarks or [])
-                    ],
-                )
-            )
-
-        return FaceDetectionResult(
-            model_version=resp.face_detection_model_version or "live",
-            faces=faces,
-        )
-
-    @staticmethod
-    def _parse_document_result(resp) -> DocumentResult | None:
-        """Parse document analysis from a live OCI response."""
-        if not resp.pages:
-            return None
-
-        fields = []
-        tables = []
-        text_lines = []
-
-        for page in resp.pages or []:
-            text_lines.extend(line.text for line in (page.lines or []) if line.text)
-
-            for field in page.document_fields or []:
-                label = None
-                if getattr(field, "field_label", None) is not None:
-                    label = field.field_label.name
-                elif getattr(field, "field_name", None) is not None:
-                    label = getattr(field.field_name, "name", None)
-
-                value = getattr(field.field_value, "text", "") if field.field_value else ""
-                confidence = getattr(field.field_value, "confidence", 0.0) if field.field_value else 0.0
-                fields.append(
-                    {
-                        "field_type": field.field_type,
-                        "label": label or "Unknown",
-                        "value": value,
-                        "confidence": confidence,
-                    }
-                )
-
-            for table in page.tables or []:
-                header_rows = []
-                if table.header_rows:
-                    header_rows = [cell.text for cell in table.header_rows[0].cells]
-
-                body_rows = [
-                    [cell.text for cell in row.cells]
-                    for row in (table.body_rows or [])
-                ]
-
-                tables.append(
-                    {
-                        "row_count": table.row_count,
-                        "column_count": table.column_count,
-                        "header_rows": header_rows,
-                        "body_rows": body_rows,
-                        "confidence": table.confidence,
-                    }
-                )
-
-        model_version = (
-            resp.key_value_detection_model_version
-            or resp.table_detection_model_version
-            or resp.text_detection_model_version
-            or "live"
-        )
-
-        return DocumentResult(
-            model_version=model_version,
-            fields=fields,
-            tables=tables,
-            full_text="\n".join(text_lines),
-            page_count=len(resp.pages or []),
-        )
-
-    # ------------------------------------------------------------------
-    # Public API — individual features
-    # ------------------------------------------------------------------
 
     def classify(
-        self, image: str, *, max_results: int = 25, model_id: str | None = None
+        self, image: str, *, max_results: int = DEFAULT_MAX_RESULTS, model_id: str | None = None
     ) -> ClassificationResult | None:
-        """Run image classification on *image*.
-
-        Returns a :class:`ClassificationResult` or *None*.
-        """
-        if self._demo:
-            return self._demo_client.classify(image, max_results=max_results)
-
-        self._ensure_oci_client()
-        import oci.ai_vision.models as vm
-
-        feature = self._build_classification_feature(
-            max_results=max_results,
-            model_id=model_id,
-        )
-        image_details = self._build_image_details(image)
-        req = vm.AnalyzeImageDetails(
-            features=[feature],
-            image=image_details,
-            compartment_id=self._compartment_id,
-        )
-        resp = self._oci_client.analyze_image(req).data
-        return self._parse_classification(resp)
+        return self.analyze(
+            image, ["classification"], max_results=max_results, model_id=model_id
+        ).classification
 
     def detect_objects(
         self,
         image: str,
         *,
-        max_results: int = 25,
+        max_results: int = DEFAULT_MAX_RESULTS,
         threshold: float = 0.0,
         model_id: str | None = None,
     ) -> DetectionResult | None:
-        """Run object detection on *image*.
-
-        Returns a :class:`DetectionResult` or *None*.
-        """
-        if self._demo:
-            return self._demo_client.detect_objects(
-                image, max_results=max_results, threshold=threshold
-            )
-
-        self._ensure_oci_client()
-        import oci.ai_vision.models as vm
-
-        feature = self._build_detection_feature(
-            max_results=max_results,
-            model_id=model_id,
-        )
-        image_details = self._build_image_details(image)
-        req = vm.AnalyzeImageDetails(
-            features=[feature],
-            image=image_details,
-            compartment_id=self._compartment_id,
-        )
-        resp = self._oci_client.analyze_image(req).data
-        return self._parse_detection(resp)
+        return self.analyze(
+            image, ["detection"], max_results=max_results, threshold=threshold, model_id=model_id
+        ).detection
 
     def detect_text(self, image: str) -> TextDetectionResult | None:
-        """Run text/OCR detection on *image*.
-
-        Returns a :class:`TextDetectionResult` or *None*.
-        """
-        if self._demo:
-            return self._demo_client.detect_text(image)
-
-        self._ensure_oci_client()
-        import oci.ai_vision.models as vm
-
-        feature = self._build_text_feature()
-        image_details = self._build_image_details(image)
-        req = vm.AnalyzeImageDetails(
-            features=[feature],
-            image=image_details,
-            compartment_id=self._compartment_id,
-        )
-        resp = self._oci_client.analyze_image(req).data
-        return self._parse_text(resp)
+        return self.analyze(image, ["text"]).text
 
     def detect_faces(self, image: str) -> FaceDetectionResult | None:
-        """Run face detection on *image*.
+        return self.analyze(image, ["faces"]).faces
 
-        Returns a :class:`FaceDetectionResult` or *None*.
-        """
-        if self._demo:
-            return self._demo_client.detect_faces(image)
+    def analyze_document(self, image: str, *, document_type: str = "INVOICE") -> DocumentResult | None:
+        return self.analyze(image, ["document"], document_type=document_type).document
 
-        self._ensure_oci_client()
-        import oci.ai_vision.models as vm
-
-        feature = vm.FaceDetectionFeature(feature_type="FACE_DETECTION")
-        image_details = self._build_image_details(image)
-        req = vm.AnalyzeImageDetails(
-            features=[feature],
-            image=image_details,
-            compartment_id=self._compartment_id,
-        )
-        resp = self._oci_client.analyze_image(req).data
-        return self._parse_faces(resp)
-
-    def analyze_document(self, image: str) -> DocumentResult | None:
-        """Run document analysis on *image*."""
-        if self._demo:
-            return self._demo_client.analyze_document(image)
-
-        self._ensure_oci_client()
-        import oci.ai_vision.models as vm
-
-        req = vm.AnalyzeDocumentDetails(
-            features=[
-                vm.DocumentTextDetectionFeature(feature_type="TEXT_DETECTION"),
-                vm.DocumentKeyValueDetectionFeature(feature_type="KEY_VALUE_DETECTION"),
-                vm.DocumentTableDetectionFeature(feature_type="TABLE_DETECTION"),
-            ],
-            document=self._build_document_details(image),
-            compartment_id=self._compartment_id,
-        )
-        resp = self._oci_client.analyze_document(req).data
-        return self._parse_document_result(resp)
-
-    # ------------------------------------------------------------------
-    # Public API — multi-feature analysis
-    # ------------------------------------------------------------------
-
-    def analyze(
+    def raw(
         self,
         image: str,
-        features: list[str] | str = "all",
+        features: str | Iterable[str] = "all",
         *,
         model_id: str | None = None,
-    ) -> AnalysisReport:
-        """Run one or more vision features and return a unified report.
+        max_results: int = DEFAULT_MAX_RESULTS,
+        document_type: str = "INVOICE",
+    ) -> dict[str, dict[str, Any]]:
+        """Return ``{feature: OCI response}``. The four image features share one request."""
+        wanted = parse_features(features)
+        document_type = parse_document_type(document_type)
+        if model_id and len({"classification", "detection"} & set(wanted)) != 1:
+            raise ValueError("A custom model does one job. Choose either classification or detection for it.")
+        if self._demo_client is not None:
+            return self._demo_client.responses(image, wanted)
 
-        Parameters
-        ----------
-        image : str
-            Path, ``oci://`` URI, or raw filename.
-        features : list[str] | str
-            Feature names to run, or ``"all"`` for every supported feature.
-        """
-        if self._demo:
-            return self._demo_client.analyze(image, features=features)
+        services = [
+            s for s, on in (("vision", wanted != ["document"]), ("document", "document" in wanted)) if on
+        ]
+        # Every file is read and checked before the first request, so nothing is billed for half a run.
+        sources = {service: self._parse_source(image, service) for service in services}
+        self._config = self._config or load_oci_config(self._profile)
+        self._compartment_id = self._compartment_id or self._config.get("tenancy")
+        responses: dict[str, dict[str, Any]] = {}
+        if image_features := [name for name in wanted if name != "document"]:
+            request = self._image_request(sources["vision"], image_features, model_id, max_results)
+            payload = self._call("vision", request)
+            responses.update(dict.fromkeys(image_features, payload))
+        if "document" in wanted:
+            request = self._document_request(sources["document"], document_type)
+            responses["document"] = self._call("document", request)
+        return responses
 
-        start = time.monotonic()
+    # -- Live path ---------------------------------------------------------
 
-        all_features = ["classification", "detection", "text", "faces", "document"]
-        if features == "all":
-            run_features = all_features
-        else:
-            run_features = [f for f in features if f in all_features]
+    def _call(self, service: str, request: Any) -> dict[str, Any]:
+        import oci
 
-        classification = (
-            self.classify(image, model_id=model_id)
-            if "classification" in run_features
-            else None
+        with _readable_errors(_TITLES[service], f"ai-service-{service}-family"):
+            if service not in self._clients:
+                make = {
+                    "vision": oci.ai_vision.AIServiceVisionClient,
+                    "document": oci.ai_document.AIServiceDocumentClient,
+                }[service]
+                self._clients[service] = make(self._config, retry_strategy=oci.retry.DEFAULT_RETRY_STRATEGY)
+            client = self._clients[service]
+            response = (
+                client.analyze_image(request) if service == "vision" else client.analyze_document(request)
+            )
+        return oci.util.to_dict(response.data)
+
+    @staticmethod
+    def _parse_source(image: str, service: str) -> dict[str, str]:
+        if image.startswith("oci://"):
+            location, _, object_name = image.removeprefix("oci://").partition("/")
+            bucket, _, namespace = location.partition("@")
+            if not bucket or not object_name:
+                raise ValueError(f"Expected oci://bucket/object, got {image}")
+            return {"bucket_name": bucket, "object_name": object_name, "namespace_name": namespace}
+        path = Path(image).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"Image file not found: {image}")
+        return {"data": base64.b64encode(_read_upload(path, service)).decode()}
+
+    def _details(self, source: dict[str, str], inline: type, stored: type) -> Any:
+        if "data" in source:
+            return inline(source="INLINE", data=source["data"])
+        namespace = source["namespace_name"] or self._namespace()
+        return stored(source="OBJECT_STORAGE", **{**source, "namespace_name": namespace})
+
+    def _namespace(self) -> str:
+        import oci
+
+        with _readable_errors("OCI Object Storage", "Object Storage"):
+            return oci.object_storage.ObjectStorageClient(self._config).get_namespace().data
+
+    def _image_request(
+        self, source: dict[str, str], features: list[str], model_id: str | None, max_results: int
+    ) -> Any:
+        import oci.ai_vision.models as vm
+
+        build = {
+            "classification": lambda: vm.ImageClassificationFeature(
+                max_results=max_results, model_id=model_id
+            ),
+            "detection": lambda: vm.ImageObjectDetectionFeature(max_results=max_results, model_id=model_id),
+            "text": lambda: vm.ImageTextDetectionFeature(),
+            "faces": lambda: vm.FaceDetectionFeature(should_return_landmarks=True),
+        }
+        return vm.AnalyzeImageDetails(
+            features=[build[name]() for name in features],
+            image=self._details(source, vm.InlineImageDetails, vm.ObjectStorageImageDetails),
+            compartment_id=self._compartment_id,
         )
-        detection = (
-            self.detect_objects(image, model_id=model_id)
-            if "detection" in run_features
-            else None
-        )
-        text = self.detect_text(image) if "text" in run_features else None
-        faces = self.detect_faces(image) if "faces" in run_features else None
-        document = self.analyze_document(image) if "document" in run_features else None
 
-        return AnalysisReport(
-            image_path=image,
-            classification=classification,
-            detection=detection,
-            text=text,
-            faces=faces,
-            document=document,
-            elapsed_seconds=round(time.monotonic() - start, 3),
+    def _document_request(self, source: dict[str, str], document_type: str) -> Any:
+        # Vision had its own AnalyzeDocument until January 2024. Document Understanding replaced it.
+        import oci.ai_document.models as dm
+
+        return dm.AnalyzeDocumentDetails(
+            features=[
+                dm.DocumentTextExtractionFeature(),
+                dm.DocumentKeyValueExtractionFeature(),
+                dm.DocumentTableExtractionFeature(),
+            ],
+            document=self._details(source, dm.InlineDocumentDetails, dm.ObjectStorageDocumentDetails),
+            document_type=document_type,
+            compartment_id=self._compartment_id,
         )

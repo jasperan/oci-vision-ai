@@ -15,7 +15,7 @@ class OracleConfig:
     enable: bool = False
 
     @classmethod
-    def from_env(cls) -> "OracleConfig":
+    def from_env(cls) -> OracleConfig:
         return cls(
             user=os.getenv("OCI_VISION_ORACLE_USER", "").strip(),
             password=os.getenv("OCI_VISION_ORACLE_PASSWORD", "").strip(),

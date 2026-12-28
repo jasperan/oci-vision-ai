@@ -1,101 +1,102 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
+import pytest
 from PIL import Image
 from typer.testing import CliRunner
 
 from oci_vision.cli.app import app
 from oci_vision.core.recording import record_fixture
 
-runner = CliRunner()
+TEXT = {
+    "text_detection_model_version": "2.1",
+    "image_text": {
+        "words": [],
+        "lines": [{"text": "Hi", "confidence": 0.9, "bounding_polygon": {"normalized_vertices": []}}],
+    },
+    "something_oci_adds_later": {"kept": True},
+}
 
 
-def test_record_fixture_adds_image_response_and_manifest(tmp_path: Path):
-    gallery_root = tmp_path / "gallery"
-    image_path = tmp_path / "sample.png"
-    Image.new("RGB", (32, 32), color=(255, 255, 255)).save(image_path)
-
-    response = {
-        "image_text": {"words": [], "lines": []},
-        "text_detection_model_version": "1.0.0",
-    }
-
-    entry = record_fixture(
-        image_path=image_path,
-        feature="text",
-        response_payload=response,
-        gallery_root=gallery_root,
-        image_id="sample_text",
-        description="Sample OCR fixture",
-    )
-
-    assert entry["id"] == "sample_text"
-    assert entry["features"] == ["text"]
-    assert (gallery_root / "images" / "sample.png").exists()
-    assert (gallery_root / "responses" / "sample_text_text.json").exists()
-
-    manifest = json.loads((gallery_root / "manifest.json").read_text())
-    assert manifest["images"][0]["id"] == "sample_text"
+@pytest.fixture
+def image(tmp_path):
+    path = tmp_path / "sample.png"
+    Image.new("RGB", (8, 8)).save(path)
+    return path
 
 
-def test_record_fixture_merges_features_for_existing_entry(tmp_path: Path):
-    gallery_root = tmp_path / "gallery"
-    image_path = tmp_path / "sample.png"
-    Image.new("RGB", (32, 32), color=(255, 255, 255)).save(image_path)
+def test_recording_keeps_the_response_untouched_and_states_its_origin(tmp_path, image):
+    root = tmp_path / "gallery"
+    entry = record_fixture(image_path=image, feature="text", response_payload=TEXT, gallery_root=root)
 
+    assert json.loads((root / "responses" / "sample_text.json").read_text()) == TEXT
+    assert (root / "images" / "sample.png").exists()
+    assert entry["provenance"] == {"kind": "recorded", "source": "OCI Vision, text 2.1"}
+    assert json.loads((root / "manifest.json").read_text())["images"] == [entry]
+
+
+def test_recording_again_adds_a_feature_and_keeps_the_description(tmp_path, image):
+    root = tmp_path / "gallery"
     record_fixture(
-        image_path=image_path,
-        feature="text",
-        response_payload={"image_text": {"words": [], "lines": []}, "text_detection_model_version": "1.0.0"},
-        gallery_root=gallery_root,
-        image_id="sample",
-        description="Sample",
+        image_path=image, feature="text", response_payload=TEXT, gallery_root=root, description="A sign"
     )
     entry = record_fixture(
-        image_path=image_path,
-        feature="faces",
-        response_payload={"detected_faces": [], "face_detection_model_version": "1.0.0"},
-        gallery_root=gallery_root,
-        image_id="sample",
-        description="Sample",
+        image_path=image, feature="faces", response_payload={"detected_faces": []}, gallery_root=root
     )
 
-    assert entry["features"] == ["faces", "text"]
-    manifest = json.loads((gallery_root / "manifest.json").read_text())
-    assert manifest["images"][0]["features"] == ["faces", "text"]
+    assert entry["features"] == ["text", "faces"]
+    assert entry["description"] == "A sign"
 
 
-def test_cli_record_demo_from_response_json(tmp_path: Path):
-    gallery_root = tmp_path / "gallery"
-    image_path = tmp_path / "sample.png"
-    response_path = tmp_path / "response.json"
+def test_cli_refuses_a_list_and_an_id_with_a_folder(tmp_path, image):
+    (tmp_path / "list.json").write_text("[]")
+    root = tmp_path / "gallery"
+    args = ["record-demo", str(image), "--feature", "text", "--response-json", str(tmp_path / "list.json")]
+    args += ["--gallery-root", str(root)]
+    assert "not an OCI text response" in CliRunner().invoke(app, args).output
+    assert CliRunner().invoke(app, [*args, "--image-id", "../../up"]).exit_code == 2
+    assert not root.exists()
 
-    Image.new("RGB", (32, 32), color=(255, 255, 255)).save(image_path)
-    response_path.write_text(json.dumps({
-        "image_text": {"words": [], "lines": []},
-        "text_detection_model_version": "1.0.0",
-    }))
 
-    result = runner.invoke(
+def test_cli_refuses_a_response_demo_mode_could_not_replay(tmp_path, image):
+    (tmp_path / "bad.json").write_text('{"image_text": {"lines": [{"wrong": 1}]}}')
+    root = tmp_path / "gallery"
+    result = CliRunner().invoke(
         app,
         [
             "record-demo",
-            str(image_path),
+            str(image),
             "--feature",
             "text",
             "--response-json",
-            str(response_path),
-            "--image-id",
-            "sample_text",
-            "--description",
-            "Sample OCR fixture",
+            str(tmp_path / "bad.json"),
             "--gallery-root",
-            str(gallery_root),
+            str(root),
         ],
     )
 
-    assert result.exit_code == 0
-    assert (gallery_root / "manifest.json").exists()
-    assert (gallery_root / "responses" / "sample_text_text.json").exists()
+    assert result.exit_code == 1
+    assert "not an OCI text response" in result.output
+    assert not root.exists()
+
+
+def test_cli_records_from_a_saved_response(tmp_path, image):
+    (tmp_path / "text.json").write_text(json.dumps(TEXT))
+    root = tmp_path / "gallery"
+    result = CliRunner().invoke(
+        app,
+        [
+            "record-demo",
+            str(image),
+            "--feature",
+            "text",
+            "--response-json",
+            str(tmp_path / "text.json"),
+            "--gallery-root",
+            str(root),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert (root / "responses" / "sample_text.json").exists()

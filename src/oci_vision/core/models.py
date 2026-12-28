@@ -2,7 +2,33 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterable
+
 from pydantic import BaseModel, computed_field
+
+FEATURES = ("classification", "detection", "text", "faces", "document")
+_ALIASES = {"ocr": "text", "objects": "detection", "labels": "classification"}
+
+
+def parse_features(features: str | Iterable[str] | None = "all") -> list[str]:
+    """Resolve a feature selection to canonical names, in canonical order.
+
+    Accepts ``"all"``, a comma-separated string, or any iterable of names, and raises
+    ``ValueError`` on an unknown name instead of quietly analysing less than was asked.
+    """
+    if features is None:
+        return list(FEATURES)
+    parts = features.split(",") if isinstance(features, str) else features
+    names = {part.strip().lower() for part in parts} - {""}
+    if names == {"all"}:
+        return list(FEATURES)
+    if not names:
+        raise ValueError("Select at least one feature.")
+    names = {_ALIASES.get(name, name) for name in names}
+    if unknown := sorted(names - set(FEATURES)):
+        raise ValueError(f"Unknown feature: {', '.join(unknown)}. Choose from {', '.join(FEATURES)}.")
+    return [name for name in FEATURES if name in names]
 
 
 class Vertex(BaseModel):
@@ -22,17 +48,22 @@ class BoundingPolygon(BaseModel):
         ys = [v.y for v in self.normalized_vertices]
         return (sum(xs) / len(xs), sum(ys) / len(ys))
 
-    def human_position(self, img_w: float, img_h: float) -> str:
+    @property
+    def bounds(self) -> tuple[float, float, float, float]:
+        """Axis-aligned ``(left, top, right, bottom)`` in normalized units."""
+        xs = [v.x for v in self.normalized_vertices] or [0.0]
+        ys = [v.y for v in self.normalized_vertices] or [0.0]
+        return min(xs), min(ys), max(xs), max(ys)
+
+    @property
+    def position(self) -> str:
+        """Where the centre sits on a 3x3 grid, such as ``"top-left"``."""
         cx, cy = self.center
         col = "left" if cx < 0.33 else ("right" if cx > 0.66 else "center")
         row = "top" if cy < 0.33 else ("bottom" if cy > 0.66 else "center")
-        if row == "center" and col == "center":
-            return "center"
         if row == "center":
             return col
-        if col == "center":
-            return row
-        return f"{row}-{col}"
+        return row if col == "center" else f"{row}-{col}"
 
     def to_pixels(self, img_w: int, img_h: int) -> list[tuple[int, int]]:
         return [(int(v.x * img_w), int(v.y * img_h)) for v in self.normalized_vertices]
@@ -53,7 +84,7 @@ class ClassificationResult(BaseModel):
     labels: list[ClassificationLabel]
 
     def above_threshold(self, threshold: float = 0.9) -> list[ClassificationLabel]:
-        return [l for l in self.labels if l.confidence >= threshold]
+        return [label for label in self.labels if label.confidence >= threshold]
 
 
 class DetectedObject(BaseModel):
@@ -70,9 +101,23 @@ class DetectedObject(BaseModel):
 class DetectionResult(BaseModel):
     model_version: str
     objects: list[DetectedObject]
+    # The service's class hierarchy, such as {"Van": ["Car"]}.
+    parents: dict[str, list[str]] = {}
 
     def above_threshold(self, threshold: float = 0.8) -> list[DetectedObject]:
         return [o for o in self.objects if o.confidence >= threshold]
+
+
+class DetectionTruth(DetectionResult):
+    """Hand-labelled objects, plus the classes that were exhaustively labelled.
+
+    A prediction whose class is not in ``evaluated_classes`` is ignored rather than counted as
+    wrong, because nobody checked whether it is there. ``None`` evaluates every class.
+    """
+
+    model_version: str = "hand-labelled"
+    evaluated_classes: list[str] | None = None
+    note: str = ""
 
 
 class TextWord(BaseModel):
@@ -106,6 +151,7 @@ class FaceLandmark(BaseModel):
 
 class DetectedFace(BaseModel):
     confidence: float
+    quality_score: float | None = None
     bounding_polygon: BoundingPolygon
     landmarks: list[FaceLandmark] = []
 
@@ -117,23 +163,47 @@ class FaceDetectionResult(BaseModel):
 
 class DocumentField(BaseModel):
     field_type: str
-    label: str
+    label: str  # The service's key, such as InvoiceTotal.
+    printed: str | None = None  # The words on the page next to the value, such as "Total Due".
     value: str
     confidence: float
+    page: int = 1
+    bounding_polygon: BoundingPolygon | None = None
+
+    @property
+    def title(self) -> str:
+        """What to call this field in front of people."""
+        return (self.printed or re.sub(r"(?<=[a-z])(?=[A-Z])", " ", self.label)).strip().rstrip(":")
+
+
+class DocumentCell(BaseModel):
+    text: str
+    row: int
+    column: int
+    confidence: float = 0.0
+    bounding_polygon: BoundingPolygon | None = None
 
 
 class DocumentTable(BaseModel):
     row_count: int
     column_count: int
-    header_rows: list[str] = []
+    header_rows: list[str] = []  # One name per column, however many rows it was printed on.
+    # body_rows[i] holds the cells whose row is header_row_count + i.
+    header_row_count: int = 1
     body_rows: list[list[str]] = []
+    cells: list[DocumentCell] = []
     confidence: float = 0.0
+    page: int = 1
+    bounding_polygon: BoundingPolygon | None = None
 
 
 class DocumentResult(BaseModel):
     model_version: str
     fields: list[DocumentField] = []
+    # Named values per line, such as {"Quantity": "2", "UnitPrice": "340.00"}.
+    line_items: list[dict[str, str]] = []
     tables: list[DocumentTable] = []
+    lines: list[TextLine] = []
     full_text: str = ""
     page_count: int = 0
 
@@ -145,20 +215,12 @@ class AnalysisReport(BaseModel):
     text: TextDetectionResult | None = None
     faces: FaceDetectionResult | None = None
     document: DocumentResult | None = None
+    errors: list[str] = []
+    # What the reader should know about the run itself, such as a result cap that was reached.
+    notices: list[str] = []
     elapsed_seconds: float = 0.0
 
     @computed_field
     @property
     def available_features(self) -> list[str]:
-        features = []
-        if self.classification is not None:
-            features.append("classification")
-        if self.detection is not None:
-            features.append("detection")
-        if self.text is not None:
-            features.append("text")
-        if self.faces is not None:
-            features.append("faces")
-        if self.document is not None:
-            features.append("document")
-        return features
+        return [name for name in FEATURES if getattr(self, name) is not None]

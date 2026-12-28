@@ -26,10 +26,7 @@ class _StreamingUpload:
         self._unbounded_chunk = unbounded_chunk or (_MAX_UPLOAD_BYTES * 2)
 
     async def read(self, size: int = -1) -> bytes:
-        if size is None or size < 0:
-            amount = self._unbounded_chunk
-        else:
-            amount = size
+        amount = self._unbounded_chunk if size is None or size < 0 else size
         self.delivered += amount
         if self.delivered > _MAX_UPLOAD_BYTES * 8:
             # Endless stream: stop rather than let a broken caller loop forever.

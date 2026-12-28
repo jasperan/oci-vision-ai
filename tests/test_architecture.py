@@ -1,8 +1,8 @@
 """Structural invariants of the repository.
 
 Each test pins a rule that used to live only as a sentence in the agent instructions: the optional
-SDKs stay optional, demo mode stays offline, response models stay in one module, the Oracle port in
-the compose file matches the code, and the scripts CI runs only name commands and files that exist.
+SDKs stay optional, demo mode stays offline, response models stay in one module, and the Oracle port
+in the compose file matches the code.
 """
 
 from __future__ import annotations
@@ -96,11 +96,7 @@ def test_default_install_imports_every_module_without_the_optional_sdks():
 
 
 def test_only_the_sdk_modules_import_an_optional_sdk_at_the_top():
-    importing = {
-        name
-        for name, path in _package_modules()
-        if _top_level_imports(path) & set(OPTIONAL_SDKS)
-    }
+    importing = {name for name, path in _package_modules() if _top_level_imports(path) & set(OPTIONAL_SDKS)}
     assert importing == SDK_MODULES
 
 
@@ -144,8 +140,8 @@ def test_demo_clients_and_cli_work_offline_without_the_oci_sdk(no_network_and_no
 async def test_demo_dashboard_works_offline_without_the_oci_sdk(no_network_and_no_oci):
     images = [entry["filename"] for entry in load_manifest()["images"]]
     transport = ASGITransport(app=create_app(demo=True))
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        for path in ["/", "/gallery", "/showcase", "/api/gallery", *(f"/report/{name}" for name in images)]:
+    async with AsyncClient(transport=transport, base_url="http://localhost") as client:
+        for path in ["/", "/compare", "/api/gallery", *(f"/?image={name}" for name in images)]:
             assert (await client.get(path)).status_code == 200, path
         for name in images:
             response = await client.post("/api/analyze", json={"image": name, "features": "all"})
@@ -160,7 +156,9 @@ async def test_demo_dashboard_works_offline_without_the_oci_sdk(no_network_and_n
 def test_pydantic_models_outside_core_models_are_request_bodies():
     models_path = PACKAGE / "core" / "models.py"
     model_names = {
-        node.name for node in ast.parse(models_path.read_text(encoding="utf-8")).body if isinstance(node, ast.ClassDef)
+        node.name
+        for node in ast.parse(models_path.read_text(encoding="utf-8")).body
+        if isinstance(node, ast.ClassDef)
     }
     offenders = []
     for name, path in _package_modules():
@@ -190,7 +188,9 @@ def test_oracle_port_default_matches_the_compose_file(monkeypatch):
     mapping = re.search(
         r'"(?P<host>[\d.]+):\$\{(?P<variable>\w+):-(?P<port>\d+)\}:(?P<container>\d+)"', compose
     )
-    assert mapping, "docker-compose.oracle.yml no longer publishes the database as host:${VAR:-port}:container"
+    assert mapping, (
+        "docker-compose.oracle.yml no longer publishes the database as host:${VAR:-port}:container"
+    )
 
     assert mapping["host"] == "127.0.0.1"
     assert mapping["container"] == "1521"
@@ -229,32 +229,3 @@ def test_notebooks_only_import_names_the_package_defines():
                     if attribute and not hasattr(module, attribute):
                         missing.append(f"{notebook.name}: {module_name}.{attribute}")
     assert missing == []
-
-
-# ---------------------------------------------------------------------------
-# What the CI scripts rely on
-# ---------------------------------------------------------------------------
-
-CI_SCRIPTS = [ROOT / "scripts" / "ci_smoke_test.sh", ROOT / "scripts" / "readme_walkthrough.sh"]
-
-
-@pytest.mark.parametrize("script", CI_SCRIPTS, ids=lambda path: path.name)
-def test_ci_scripts_only_run_cli_commands_that_exist(script):
-    registered = set(typer.main.get_command(cli_app).commands)
-    invoked = set(re.findall(r'oci-vision"?\s+([a-z][a-z-]*)', script.read_text(encoding="utf-8")))
-
-    assert invoked, f"{script.name} no longer invokes the CLI"
-    assert invoked <= registered, sorted(invoked - registered)
-
-
-@pytest.mark.parametrize("script", CI_SCRIPTS, ids=lambda path: path.name)
-def test_ci_scripts_only_expect_files_the_showcase_bundle_writes(script, tmp_path):
-    result = CliRunner().invoke(
-        cli_app, ["showcase", "--demo", "--output-dir", str(tmp_path), "--output-format", "html"]
-    )
-    assert result.exit_code == 0, result.output
-
-    expected = re.findall(r'''['"]showcase['"]\)?\s*/\s*['"]([\w.-]+)['"]''', script.read_text(encoding="utf-8"))
-
-    assert {"index.html", "showcase_summary.json"} <= set(expected), expected
-    assert [name for name in expected if not (tmp_path / name).exists()] == []

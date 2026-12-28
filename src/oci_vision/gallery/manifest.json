@@ -1,28 +1,74 @@
 {
   "images": [
     {
-      "id": "dog_closeup",
-      "filename": "dog_closeup.jpg",
-      "description": "Close-up photo of a white dog — ideal for classification and object detection",
-      "features": ["classification", "detection"]
+      "id": "street_dogs",
+      "filename": "street_dogs.jpg",
+      "title": "Street dogs",
+      "description": "A pack of dogs running past parked cars. One comes back as a bull, another as a bear.",
+      "features": [
+        "classification",
+        "detection"
+      ],
+      "trim": 0.012,
+      "ground_truth": [
+        "detection"
+      ],
+      "provenance": {
+        "kind": "recorded",
+        "source": "OCI Vision, classification 1.5.97 and detection 1.3.557"
+      }
     },
     {
-      "id": "sign_board",
-      "filename": "sign_board.png",
-      "description": "Synthetic roadside sign fixture for OCR and text overlay demos",
-      "features": ["text"]
+      "id": "departures_board",
+      "filename": "departures_board.jpg",
+      "title": "Departures board",
+      "description": "A station board shot at an angle, with 42 text lines on skewed quads.",
+      "features": [
+        "text"
+      ],
+      "provenance": {
+        "kind": "stand-in",
+        "source": "Rendered layout; text and polygons are exact, confidences come from RapidOCR"
+      }
     },
     {
-      "id": "portrait_demo",
-      "filename": "portrait_demo.png",
-      "description": "Synthetic portrait fixture for face-detection and landmark demos",
-      "features": ["faces"]
+      "id": "apollo11_crew",
+      "filename": "apollo11_crew.jpg",
+      "title": "Apollo 11 crew",
+      "description": "Three faces with five landmarks each. NASA photo S69-31739, public domain.",
+      "features": [
+        "faces"
+      ],
+      "provenance": {
+        "kind": "stand-in",
+        "source": "OpenCV YuNet 2023mar"
+      }
     },
     {
-      "id": "invoice_demo",
-      "filename": "invoice_demo.png",
-      "description": "Synthetic invoice fixture for document extraction demos",
-      "features": ["document"]
+      "id": "invoice_1001",
+      "filename": "invoice_1001.jpg",
+      "title": "Invoice",
+      "description": "Seven key-value fields and a line-item table. The totals add up.",
+      "features": [
+        "document"
+      ],
+      "provenance": {
+        "kind": "stand-in",
+        "source": "Rendered layout; text and polygons are exact, confidences come from RapidOCR"
+      }
+    },
+    {
+      "id": "invoice_1001_revised",
+      "filename": "invoice_1001_revised.jpg",
+      "title": "Invoice, revised",
+      "description": "The same invoice with one more lens and the old totals.",
+      "features": [
+        "document"
+      ],
+      "provenance": {
+        "kind": "stand-in",
+        "source": "Rendered layout; text and polygons are exact, confidences come from RapidOCR"
+      }
     }
   ]
 }

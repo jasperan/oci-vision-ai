@@ -1,435 +1,358 @@
+"""The cockpit: the inspector for a terminal, with the image drawn in block characters."""
+
 from __future__ import annotations
 
 import asyncio
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 
+from rich.console import Group
+from rich.segment import Segment
+from rich.text import Text
+from textual import work
 from textual.app import App, ComposeResult
-from textual.containers import Container, Horizontal, Vertical
-from textual.widgets import (
-    Button,
-    Checkbox,
-    Footer,
-    Header,
-    Input,
-    OptionList,
-    Static,
-    TabbedContent,
-    TabPane,
-)
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.events import Resize
+from textual.strip import Strip
+from textual.widget import Widget
+from textual.widgets import Footer, Input, OptionList, Select, SelectionList, Static, TabbedContent, TabPane
 from textual.widgets.option_list import Option
 
-from oci_vision.core.client import VisionClient
-from oci_vision.core.exports import save_overlay_image, write_html_report, write_json_report
-from oci_vision.tui.insights import compare_reports, history_lines, push_history, summarize_report, summarize_workflow_result
-from oci_vision.tui.services import (
-    ALL_FEATURES,
-    WORKFLOW_NAMES,
-    derive_artifact_paths,
-    find_gallery_entry,
-    load_gallery_entries,
-    parse_feature_selection,
-    recommended_features_for_image,
-    resolve_initial_image,
-    run_analysis,
-    run_named_workflow,
+from oci_vision.cli.formatters import comparison_body, report_body, workflow_body
+from oci_vision.core.client import VisionClient, VisionError
+from oci_vision.core.exports import (
+    resolve_source_image_path,
+    save_overlay_image,
+    write_html_report,
+    write_json_report,
 )
+from oci_vision.core.insights import compare_reports
+from oci_vision.core.models import FEATURES, AnalysisReport, parse_features
+from oci_vision.core.terminal_image import draw_preview
+from oci_vision.gallery import find_entry, get_gallery_path, load_manifest
+from oci_vision.viewer import load_truth
+from oci_vision.workflows import (
+    archive_search_workflow,
+    inspection_workflow,
+    receipt_workflow,
+    shelf_audit_workflow,
+)
+
+WORKFLOWS = {
+    "receipt": ("Receipt: does it add up?", receipt_workflow),
+    "shelf": ("Shelf audit: what is there?", shelf_audit_workflow),
+    "inspection": ("Inspection: everything at once", inspection_workflow),
+    "archive-search": ("Archive search: which document says this?", None),
+}
 
 
 @dataclass(slots=True)
 class CockpitConfig:
     demo: bool = False
     image: str | None = None
-    features: Sequence[str] | str | None = None
+    features: str | None = None
     workflow: str | None = None
     query: str | None = None
-    screenshot_path: str | None = None
+    document_type: str = "invoice"
+
+
+class Preview(Widget):
+    """The image and its marks, redrawn to fit whenever the pane changes size."""
+
+    image: str | None = None
+    report: AnalysisReport | None = None
+    lines: list[Strip] = []
+
+    def show(self, image: str, report: AnalysisReport | None) -> None:
+        self.image, self.report = image, report
+        self.redraw()
+
+    def on_resize(self, _: Resize) -> None:
+        self.redraw()
+
+    def redraw(self) -> None:
+        width, height = self.size
+        if self.image is None or width < 4 or height < 2:
+            return
+        try:
+            drawn = draw_preview(resolve_source_image_path(self.image), self.report, width, height)
+        except OSError:
+            drawn = [[Segment(f"No local copy of {self.image} to draw.")]]
+        self.lines = [Strip(line).text_align(width, "center") for line in drawn]
+        self.refresh()
+
+    def render_line(self, y: int) -> Strip:
+        return self.lines[y] if y < len(self.lines) else Strip.blank(self.size.width, self.rich_style)
 
 
 class VisionCockpitApp(App[None]):
-    CSS_PATH = str(Path(__file__).with_name("cockpit.tcss"))
+    TITLE = "OCI Vision"
+    CSS_PATH = "cockpit.tcss"
+    ENABLE_COMMAND_PALETTE = False
+    # Side by side needs room for the image; below that the results go under it.
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (130, "-wide")]
     BINDINGS = [
-        ("a", "analyze", "Analyze"),
-        ("j", "export_json", "Export JSON"),
-        ("h", "export_html", "Export HTML"),
-        ("o", "export_overlay", "Export Overlay"),
+        ("a", "analyze", "Analyse"),
+        ("left_square_bracket", "threshold(-0.01)", "Threshold −"),
+        ("right_square_bracket", "threshold(0.01)", "Threshold +"),
+        ("j", "export('json')", "Save JSON"),
+        ("h", "export('html')", "Save HTML"),
+        ("o", "export('overlay')", "Save overlay"),
         ("q", "quit", "Quit"),
     ]
 
-    def __init__(self, config: CockpitConfig | None = None):
+    def __init__(self, config: CockpitConfig | None = None) -> None:
+        super().__init__()
         self.config = config or CockpitConfig()
         self.client = VisionClient(demo=self.config.demo)
-        self.gallery_entries = load_gallery_entries()
-        self.current_image = resolve_initial_image(self.config.image, demo=self.config.demo)
-        self.current_report = None
-        self.previous_report = None
-        self.history: list = []
-        self.workflow_output_text = "Pick a workflow to inspect a focused summary."
-        self.compare_text = "Run another analysis to unlock compare mode."
-        self.summary_text = "No analysis yet. Pick features and press Analyze."
-        self.status_message = "Ready to analyze."
-        self.artifact_paths: dict[str, Path] = {}
-        self._feature_state = {feature: False for feature in ALL_FEATURES}
-        self._pending_feature_override = (
-            parse_feature_selection(self.config.features, default=[])
-            if self.config.features
-            else None
-        )
-        super().__init__()
+        self.features = parse_features(self.config.features)
+        self.current_image = self._initial_image(self.config.image)
+        self.current_report: AnalysisReport | None = None
+        self.previous_report: AnalysisReport | None = None
+        self.threshold = 0.0
 
-    @property
-    def selected_features(self) -> list[str]:
-        return [feature for feature, enabled in self._feature_state.items() if enabled]
+    def _initial_image(self, image: str | None) -> str:
+        if image is None:
+            return load_manifest()["images"][0]["filename"]
+        if entry := find_entry(image):
+            return entry["filename"]
+        if not self.config.demo and (image.startswith("oci://") or Path(image).expanduser().is_file()):
+            return image
+        if self.config.demo:
+            raise ValueError(
+                f"Demo mode has no recorded response for {image}. Run `oci-vision gallery` to list them."
+            )
+        raise FileNotFoundError(f"Image file not found: {image}")
+
+    # -- Layout --------------------------------------------------------------------------------
 
     def compose(self) -> ComposeResult:
-        yield Header(show_clock=not bool(self.config.screenshot_path))
-        with Container(id="cockpit-root"):
-            with Vertical(id="left-rail", classes="panel"):
-                yield Static("OCI Vision AI\nDemo Cockpit", id="brand-block")
-                yield Static("Gallery", classes="section-title")
+        with Horizontal(id="body"):
+            with Vertical(id="rail"):
+                yield Static("Images", classes="heading")
                 yield OptionList(
-                    *(Option(entry.filename, id=entry.id) for entry in self.gallery_entries),
-                    id="gallery-list",
+                    *(Option(e["title"], id=e["filename"]) for e in load_manifest()["images"]), id="gallery"
                 )
-                yield Static("Workflow quick runs", classes="section-title")
-                with Vertical(id="workflow-actions"):
-                    yield Button("Receipt", id="workflow-receipt-button", classes="workflow-button")
-                    yield Button("Shelf Audit", id="workflow-shelf-button", classes="workflow-button")
-                    yield Button("Inspection", id="workflow-inspection-button", classes="workflow-button")
-                    yield Button("Archive Search", id="workflow-archive-search-button", classes="workflow-button")
-                yield Static("A analyze\nJ JSON\nH HTML\nO overlay\nQ quit", id="help-block")
-            with Vertical(id="main-column"):
-                yield Static(id="target-panel", classes="panel", markup=False)
-                with Horizontal(id="feature-row", classes="panel"):
-                    yield Checkbox("Classification", id="feature-classification")
-                    yield Checkbox("Detection", id="feature-detection")
-                    yield Checkbox("OCR", id="feature-text")
-                    yield Checkbox("Faces", id="feature-faces")
-                    yield Checkbox("Document", id="feature-document")
-                with Horizontal(id="action-row", classes="panel"):
-                    yield Button("Analyze", id="analyze-button", variant="primary")
-                    yield Button("Export JSON", id="export-json-button")
-                    yield Button("Export HTML", id="export-html-button")
-                    yield Button("Export Overlay", id="export-overlay-button")
-                yield Static(id="summary-panel", classes="panel", markup=False)
-                with TabbedContent(id="results-tabs"):
-                    with TabPane("Classification"):
-                        yield Static(id="classification-output", classes="result-output", markup=False)
-                    with TabPane("Detection"):
-                        yield Static(id="detection-output", classes="result-output", markup=False)
-                    with TabPane("OCR"):
-                        yield Static(id="text-output", classes="result-output", markup=False)
-                    with TabPane("Faces"):
-                        yield Static(id="faces-output", classes="result-output", markup=False)
-                    with TabPane("Document"):
-                        yield Static(id="document-output", classes="result-output", markup=False)
-            with Vertical(id="right-rail"):
-                with Vertical(classes="panel"):
-                    yield Static("Archive query", classes="section-title")
-                    yield Input(placeholder="INV-1001", id="archive-query")
-                yield Static(id="workflow-panel", classes="panel", markup=False)
-                yield Static(id="compare-panel", classes="panel", markup=False)
-                yield Static(id="history-panel", classes="panel", markup=False)
-                yield Static(id="status-panel", classes="panel", markup=False)
-        if not self.config.screenshot_path:
-            yield Footer()
+                yield Static("Features", classes="heading")
+                yield SelectionList(
+                    *((f.capitalize(), f, f in self.features) for f in FEATURES), id="features"
+                )
+            with Vertical(id="stage"):
+                yield Static(id="caption")
+                yield Preview(id="preview")
+            with TabbedContent(id="tabs"):
+                with TabPane("Results", id="results-tab"), VerticalScroll():
+                    yield Static(id="results")
+                with TabPane("Workflow", id="workflow-tab"), VerticalScroll():
+                    yield Select(
+                        [(label, key) for key, (label, _) in WORKFLOWS.items()],
+                        prompt="Choose a workflow",
+                        id="workflow",
+                    )
+                    yield Input(
+                        value=self.config.query or "", placeholder="Search text, then Enter", id="query"
+                    )
+                    yield Static(id="workflow-output")
+                with TabPane("Changes", id="changes-tab"), VerticalScroll():
+                    yield Static("Analyse a second image to see what differs from the first.", id="changes")
+        yield Static(id="status")
+        yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one("#archive-query", Input).value = self.config.query or ""
-        self._select_image(self.current_image, update_gallery=True, use_recommended=True)
-        if self._pending_feature_override:
-            self._apply_feature_selection(self._pending_feature_override)
-        self._refresh_all()
-        if self.config.screenshot_path or self.config.workflow:
-            self.set_timer(0.05, self._run_bootstrap_sequence)
+        gallery = self.query_one("#gallery", OptionList)
+        names = [entry["filename"] for entry in load_manifest()["images"]]
+        if self.current_image in names:
+            gallery.highlighted = names.index(self.current_image)
+        gallery.focus()
+        self.query_one("#query").display = self.config.workflow == "archive-search"
+        self.show_image()
+        if self.config.demo or self.config.image:
+            self.action_analyze()
+        else:
+            self.say("Choose an image, then press A. Each run is a billed OCI call.")
+        if self.config.workflow:
+            self.query_one("#tabs", TabbedContent).active = "workflow-tab"
+            # Setting the value raises Changed, which runs the workflow.
+            self.query_one("#workflow", Select).value = self.config.workflow
+
+    # -- Events --------------------------------------------------------------------------------
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option_list.id != "gallery" or event.option.id == self.current_image:
+            return
+        self.current_image = event.option.id or self.current_image
+        self.show_image()
+        if self.config.demo:  # Replaying is free, so follow the cursor.
+            self.action_analyze()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if event.option_list.id != "gallery-list":
-            return
-        option_id = event.option_id or self.gallery_entries[event.option_index].id
-        entry = next((entry for entry in self.gallery_entries if entry.id == option_id), None)
-        if entry is None:
-            return
-        self._select_image(entry.filename, update_gallery=False, use_recommended=True)
-        self.status_message = f"Selected gallery image: {entry.filename}"
-        self._refresh_all()
-
-    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
-        checkbox_id = event.checkbox.id or ""
-        if not checkbox_id.startswith("feature-"):
-            return
-        feature = checkbox_id.removeprefix("feature-")
-        self._feature_state[feature] = event.value
-        self._refresh_target_panel()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        button_id = event.button.id or ""
-        if button_id == "analyze-button":
+        if event.option_list.id == "gallery":
             self.action_analyze()
+
+    def on_selection_list_selected_changed(self, event: SelectionList.SelectedChanged) -> None:
+        chosen = [feature for feature in FEATURES if feature in event.selection_list.selected]
+        if chosen == self.features:  # The list also reports its initial state.
             return
-        if button_id == "export-json-button":
-            self.action_export_json()
-            return
-        if button_id == "export-html-button":
-            self.action_export_html()
-            return
-        if button_id == "export-overlay-button":
-            self.action_export_overlay()
-            return
-        if button_id.startswith("workflow-") and button_id.endswith("-button"):
-            workflow_name = button_id.removeprefix("workflow-").removesuffix("-button")
-            self._run_workflow(workflow_name)
+        self.features = chosen
+        if self.config.demo:
+            self.action_analyze()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        kind = event.value if isinstance(event.value, str) else None
+        self.query_one("#query").display = kind == "archive-search"
+        if kind == "archive-search" and not self.query_one("#query", Input).value:
+            self.query_one("#query").focus()
+        elif kind:
+            self.run_workflow(kind)
+
+    def on_input_submitted(self, _: Input.Submitted) -> None:
+        self.run_workflow("archive-search")
+
+    # -- Work ----------------------------------------------------------------------------------
+
+    def target(self) -> str:
+        """The path to analyse. Bundled images need their real path in live mode."""
+        if find_entry(self.current_image) and not self.config.demo:
+            return str(get_gallery_path() / "images" / self.current_image)
+        return self.current_image
 
     def action_analyze(self) -> None:
-        self._run_analysis()
-
-    def action_export_json(self) -> None:
-        self._export_current_report("json")
-
-    def action_export_html(self) -> None:
-        self._export_current_report("html")
-
-    def action_export_overlay(self) -> None:
-        self._export_current_report("overlay")
-
-    def _run_bootstrap_sequence(self) -> None:
-        self._run_analysis()
-        if self.config.workflow:
-            self._run_workflow(self.config.workflow)
-        if self.config.screenshot_path:
-            self._schedule_screenshot_capture()
-
-    def _schedule_screenshot_capture(self) -> None:
-        self.call_after_refresh(self._capture_screenshot_after_settle)
-
-    def _capture_screenshot_after_settle(self) -> None:
-        self.call_after_refresh(self._capture_screenshot_and_exit)
-
-    def _capture_screenshot_and_exit(self) -> None:
-        screenshot_path = Path(self.config.screenshot_path or "cockpit.svg")
-        screenshot_path.parent.mkdir(parents=True, exist_ok=True)
-        saved = self.save_screenshot(filename=screenshot_path.name, path=str(screenshot_path.parent))
-        if saved:
-            _normalize_svg_screenshot(screenshot_path)
-            self.status_message = f"Saved cockpit screenshot to {screenshot_path}"
-        self._refresh_status_panel()
-        self.exit()
-
-    def _select_image(self, image: str, *, update_gallery: bool, use_recommended: bool) -> None:
-        self.current_image = image
-        entry = find_gallery_entry(image)
-        if update_gallery and entry is not None:
-            gallery = self.query_one("#gallery-list", OptionList)
-            for index, gallery_entry in enumerate(self.gallery_entries):
-                if gallery_entry.id == entry.id:
-                    gallery.highlighted = index
-                    break
-        if use_recommended:
-            self._apply_feature_selection(recommended_features_for_image(image))
-        self._refresh_target_panel()
-
-    def _apply_feature_selection(self, features: Sequence[str] | str) -> None:
-        selected = parse_feature_selection(features, default=[])
-        for feature in ALL_FEATURES:
-            enabled = feature in selected
-            self._feature_state[feature] = enabled
-            checkbox = self.query_one(f"#feature-{feature}", Checkbox)
-            checkbox.value = enabled
-        self._refresh_target_panel()
-
-    def _run_analysis(self) -> None:
-        selected = self.selected_features
-        if not selected:
-            self.status_message = "Select at least one feature before running analysis."
-            self._refresh_status_panel()
+        if not self.features:
+            self.say("Choose at least one feature.", error=True)
             return
+        self.say(f"Analysing {self.current_image}…")
+        self.analyze_in_background(self.target(), self.current_image, list(self.features))
 
+    @work(thread=True, exclusive=True, group="analysis")
+    def analyze_in_background(self, target: str, name: str, features: list[str]) -> None:
         try:
-            report = run_analysis(self.client, self.current_image, selected)
-            if self.config.screenshot_path:
-                report = report.model_copy(update={"elapsed_seconds": 0.0})
-        except Exception as exc:  # pragma: no cover - defensive path
-            self.status_message = f"Analysis failed: {exc}"
-            self._refresh_status_panel()
+            report = self.client.analyze(target, features=features, document_type=self.config.document_type)
+        except (VisionError, OSError, ValueError) as exc:
+            self.call_from_thread(self.say, str(exc), error=True)
             return
+        report.image_path = name
+        self.call_from_thread(self.show_report, report)
 
-        if self.current_report is not None:
+    @work(thread=True, exclusive=True, group="workflow")
+    def run_workflow(self, kind: str) -> None:
+        query = self.query_one("#query", Input).value.strip()
+        try:
+            if kind == "archive-search":
+                documents = [e["filename"] for e in load_manifest()["images"] if "document" in e["features"]]
+                images = documents if self.config.demo else [self.target()]
+                summary = archive_search_workflow(
+                    self.client, images, query, document_type=self.config.document_type
+                )
+            elif kind == "receipt":
+                summary = receipt_workflow(
+                    self.client, self.target(), document_type=self.config.document_type
+                )
+            else:
+                summary = WORKFLOWS[kind][1](self.client, self.target())
+        except (VisionError, OSError, ValueError) as exc:
+            self.call_from_thread(self.say, str(exc), error=True)
+            return
+        self.call_from_thread(self.query_one("#workflow-output", Static).update, workflow_body(kind, summary))
+
+    # -- Display -------------------------------------------------------------------------------
+
+    def say(self, message: str, *, error: bool = False) -> None:
+        self.query_one("#status", Static).update(Text(message, style="bold red" if error else ""))
+
+    def show_image(self) -> None:
+        entry = find_entry(self.current_image)
+        note = entry["description"] if entry else ""
+        self.query_one("#caption", Static).update(
+            Text.assemble((self.current_image, "bold"), "\n", (note, "dim"))
+        )
+        self.query_one("#preview", Preview).show(self.current_image, None)
+
+    def visible_report(self) -> AnalysisReport | None:
+        """The current report without detections under the threshold."""
+        report = self.current_report
+        if report is None or report.detection is None:
+            return report
+        kept = report.detection.above_threshold(self.threshold)
+        return report.model_copy(update={"detection": report.detection.model_copy(update={"objects": kept})})
+
+    def show_report(self, report: AnalysisReport) -> None:
+        # Changing features on the same image is not a comparison worth keeping.
+        if self.current_report is not None and self.current_report.image_path != report.image_path:
             self.previous_report = self.current_report
         self.current_report = report
-        self.history = push_history(self.history, report, limit=5)
+        self.refresh_report()
+        if self.previous_report is not None:
+            self.query_one("#changes", Static).update(
+                comparison_body(compare_reports(self.previous_report, report))
+            )
 
-        summary = summarize_report(report)
-        self.summary_text = (
-            f"Image: {summary['image']}\n"
-            f"Features: {', '.join(summary['features'])}\n"
-            f"Top label: {summary['top_label']}\n"
-            f"Objects: {summary['object_count']}\n"
-            f"OCR lines: {summary['ocr_line_count']}\n"
-            f"Faces: {summary['face_count']}\n"
-            f"Doc fields: {summary['document_field_count']}\n"
-            f"Elapsed: {summary['elapsed_seconds']:.3f}s"
-        )
+    def refresh_report(self) -> None:
+        report = self.visible_report()
+        if report is None:
+            return
+        notices = [Text(notice, style="yellow") for notice in report.notices]
+        self.query_one("#results", Static).update(Group(*notices, report_body(report)))
+        self.query_one("#preview", Preview).show(report.image_path, report)
+        entry = find_entry(report.image_path) if self.config.demo else None
+        if entry is None:
+            source = f"Live response in {report.elapsed_seconds:.2f} s."
+        elif entry["provenance"]["kind"] == "recorded":
+            source = "Recorded OCI response."
+        else:
+            source = "Stand-in data, not an OCI response."
+        hidden = f" Hiding detections below {self.threshold:.0%}." if self.threshold else ""
+        self.say(source + hidden)
 
-        compare = compare_reports(report, self.previous_report)
-        self.compare_text = (
-            f"{compare['summary']}\n"
-            f"Top label: {compare['top_label_delta']}\n"
-            f"Objects Δ: {compare['object_count_delta']}\n"
-            f"OCR Δ: {compare['ocr_line_delta']}\n"
-            f"Doc fields Δ: {compare['document_field_delta']}"
-        )
+    def action_threshold(self, step: float) -> None:
+        detection = self.current_report.detection if self.current_report else None
+        if detection is None or not detection.objects:
+            self.say("The threshold applies to detected objects, and there are none here.")
+            return
+        # Nothing scores below the floor, so moving through that range would look like a dead key.
+        floor = math.floor(min(obj.confidence for obj in detection.objects) * 100) / 100
+        self.threshold = min(round(max(self.threshold, floor) + step, 2), 1.0)
+        if self.threshold <= floor:
+            self.threshold = 0.0
+        self.refresh_report()
 
-        self.status_message = f"Analyzed {self.current_image} in {'demo' if self.config.demo else 'live'} mode."
-        self._refresh_all()
-
-    def _run_workflow(self, workflow_name: str) -> None:
-        query = self.query_one("#archive-query", Input).value.strip() or None
+    def action_export(self, kind: str) -> None:
+        report = self.visible_report()
+        if report is None:
+            self.say("Analyse an image before saving.", error=True)
+            return
+        stem = Path(report.image_path).stem
         try:
-            result = run_named_workflow(self.client, workflow_name, self.current_image, query=query)
-        except Exception as exc:
-            self.status_message = str(exc)
-            self._refresh_status_panel()
+            if kind == "json":
+                path = write_json_report(report, f"{stem}_report.json")
+            elif kind == "html":
+                truth = load_truth(report.image_path) if self.config.demo and report.detection else None
+                path = write_html_report(report, f"{stem}_report.html", demo=self.config.demo, truth=truth)
+            else:
+                path = save_overlay_image(report, report.image_path, f"{stem}_overlay.png")
+        except OSError as exc:
+            self.say(str(exc), error=True)
             return
-
-        self.workflow_output_text = summarize_workflow_result(workflow_name, result)
-        self.status_message = f"Ran {workflow_name} workflow for {self.current_image}."
-        self._refresh_workflow_panel()
-        self._refresh_status_panel()
-
-    def _export_current_report(self, artifact_type: str) -> None:
-        if self.current_report is None:
-            self.status_message = "Run an analysis before exporting artifacts."
-            self._refresh_status_panel()
-            return
-
-        paths = derive_artifact_paths(self.current_report.image_path)
-        try:
-            if artifact_type == "json":
-                path = write_json_report(self.current_report, paths["json"])
-            elif artifact_type == "html":
-                path = write_html_report(self.current_report, paths["html"])
-            elif artifact_type == "overlay":
-                path = save_overlay_image(self.current_report, self.current_image, paths["overlay"])
-            else:  # pragma: no cover - defensive path
-                raise ValueError(f"Unsupported export type: {artifact_type}")
-        except Exception as exc:
-            self.status_message = f"Export failed: {exc}"
-            self._refresh_status_panel()
-            return
-
-        self.artifact_paths[artifact_type] = path
-        self.status_message = f"Exported {artifact_type} artifact to {path}"
-        self._refresh_status_panel()
-
-    def _refresh_all(self) -> None:
-        self._refresh_target_panel()
-        self._refresh_summary_panel()
-        self._refresh_result_tabs()
-        self._refresh_workflow_panel()
-        self._refresh_compare_panel()
-        self._refresh_history_panel()
-        self._refresh_status_panel()
-
-    def _refresh_target_panel(self) -> None:
-        mode = "Demo" if self.config.demo else "Live"
-        self.query_one("#target-panel", Static).update(
-            f"Mode: {mode}\n"
-            f"Target: {self.current_image}\n"
-            f"Selected features: {', '.join(self.selected_features) or 'none'}"
-        )
-
-    def _refresh_summary_panel(self) -> None:
-        self.query_one("#summary-panel", Static).update(self.summary_text)
-
-    def _refresh_result_tabs(self) -> None:
-        self.query_one("#classification-output", Static).update(self._classification_text())
-        self.query_one("#detection-output", Static).update(self._detection_text())
-        self.query_one("#text-output", Static).update(self._text_text())
-        self.query_one("#faces-output", Static).update(self._faces_text())
-        self.query_one("#document-output", Static).update(self._document_text())
-
-    def _refresh_workflow_panel(self) -> None:
-        self.query_one("#workflow-panel", Static).update(self.workflow_output_text)
-
-    def _refresh_compare_panel(self) -> None:
-        self.query_one("#compare-panel", Static).update(self.compare_text)
-
-    def _refresh_history_panel(self) -> None:
-        lines = history_lines(self.history)
-        content = "Recent runs\n" + ("\n".join(lines) if lines else "No runs yet.")
-        self.query_one("#history-panel", Static).update(content)
-
-    def _refresh_status_panel(self) -> None:
-        artifact_lines = [f"- {kind}: {path}" for kind, path in sorted(self.artifact_paths.items())]
-        suffix = "\nArtifacts\n" + "\n".join(artifact_lines) if artifact_lines else ""
-        self.query_one("#status-panel", Static).update(self.status_message + suffix)
-
-    def _classification_text(self) -> str:
-        if self.current_report is None or self.current_report.classification is None:
-            return "No classification result yet."
-        return "\n".join(
-            ["Classification"]
-            + [f"- {label.name}: {label.confidence_pct:.1f}%" for label in self.current_report.classification.labels[:10]]
-        )
-
-    def _detection_text(self) -> str:
-        if self.current_report is None or self.current_report.detection is None:
-            return "No detection result yet."
-        lines = ["Detection"]
-        for detected in self.current_report.detection.objects[:10]:
-            position = detected.bounding_polygon.human_position(1.0, 1.0)
-            lines.append(f"- {detected.name}: {detected.confidence_pct:.1f}% ({position})")
-        return "\n".join(lines)
-
-    def _text_text(self) -> str:
-        if self.current_report is None or self.current_report.text is None:
-            return "No OCR result yet."
-        lines = ["OCR"] + [f"- {line.text}" for line in self.current_report.text.lines[:12]]
-        return "\n".join(lines)
-
-    def _faces_text(self) -> str:
-        if self.current_report is None or self.current_report.faces is None:
-            return "No face result yet."
-        lines = [f"Faces detected: {len(self.current_report.faces.faces)}"]
-        for index, face in enumerate(self.current_report.faces.faces[:5], start=1):
-            lines.append(f"- Face {index}: {round(face.confidence * 100, 1)}% with {len(face.landmarks)} landmarks")
-        return "\n".join(lines)
-
-    def _document_text(self) -> str:
-        if self.current_report is None or self.current_report.document is None:
-            return "No document result yet."
-        lines = [
-            f"Fields: {len(self.current_report.document.fields)}",
-            f"Tables: {len(self.current_report.document.tables)}",
-        ]
-        for field in self.current_report.document.fields[:8]:
-            lines.append(f"- {field.label}: {field.value}")
-        return "\n".join(lines)
+        self.say(f"Wrote {path.resolve()}")
 
 
-async def _capture_with_headless_test(config: CockpitConfig) -> Path:
-    app = VisionCockpitApp(config)
-    path = Path(config.screenshot_path or "cockpit.svg")
-    async with app.run_test(size=(160, 48)) as pilot:
-        for _ in range(60):
-            await pilot.pause(0.05)
-            if path.exists():
-                await pilot.pause(0.05)
-                break
-    if not path.exists():
-        raise RuntimeError(f"Cockpit screenshot was not created: {path}")
+def capture_cockpit_screenshot(
+    config: CockpitConfig, path: str | Path, size: tuple[int, int] = (150, 44)
+) -> Path:
+    """Run the cockpit without a terminal, wait until it settles, and save what it shows."""
+    path = Path(path)
+
+    async def capture() -> str:
+        app = VisionCockpitApp(config)
+        async with app.run_test(size=size) as pilot:
+            while any(not worker.is_finished for worker in app.workers):
+                await pilot.pause(0.02)
+            await pilot.pause()
+            return app.export_screenshot(title="oci-vision cockpit")
+
+    svg = asyncio.run(capture())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Rich numbers its element ids at random; pin them so the same screen gives the same file.
+    path.write_text(re.sub(r"terminal-\d+", "terminal-cockpit", svg), encoding="utf-8")
     return path
-
-
-def capture_cockpit_screenshot(config: CockpitConfig) -> Path:
-    return asyncio.run(_capture_with_headless_test(config))
-
-
-def _normalize_svg_screenshot(path: Path) -> None:
-    if path.suffix.lower() != ".svg" or not path.exists():
-        return
-    content = path.read_text(encoding="utf-8")
-    normalized = re.sub(r"terminal-\d+", "terminal-cockpit", content)
-    path.write_text(normalized, encoding="utf-8")

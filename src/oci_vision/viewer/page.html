@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · OCI Vision</title>
+{% if links.home %}{% set summary = "See every result OCI Vision returns on your image, with its confidence, and score it against your own labels." %}<meta name="description" content="{{ summary }}">
+<meta property="og:title" content="OCI Vision inspector">
+<meta property="og:description" content="{{ summary }}">
+<meta property="og:image" content="{{ links.home }}social.jpg">
+<meta property="og:url" content="{{ links.home }}">
+<meta name="twitter:card" content="summary_large_image">
+{% endif %}<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23888' stroke-width='2' d='M5 1H1v4M11 1h4v4M5 15H1v-4M11 15h4v-4'/%3E%3Crect x='5' y='5' width='6' height='6' fill='%23ffd23f'/%3E%3C/svg%3E">
+{% if inline %}<style>{{ inline.css }}</style>{% else %}<link rel="stylesheet" href="{{ assets }}viewer.css">{% endif %}
+</head>
+<body data-mode="{{ mode }}">
+<header class="bar">
+  <span class="mark" aria-hidden="true"></span>
+  {% if links.inspect %}<a class="name" href="{{ links.inspect }}">OCI Vision</a>{% else %}<span class="name">OCI Vision</span>{% endif %}
+  {% if links %}
+  <nav aria-label="Views">
+    <a href="{{ links.inspect }}"{% if mode == "inspect" %} aria-current="page"{% endif %}>Inspect</a>
+    <a href="{{ links.compare }}"{% if mode == "compare" %} aria-current="page"{% endif %}>Compare</a>
+    {% if links.learn %}<a href="{{ links.learn }}">Learn</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% if pickers %}
+  <form class="pickers" method="get">
+    {% for picker in pickers %}
+    <label>{{ picker.label }}
+      <select name="{{ picker.name }}">{% for option in picker.options %}<option value="{{ option.filename }}"{% if option.filename == picker.value %} selected{% endif %}>{{ option.title }}</option>{% endfor %}</select>
+    </label>
+    {% endfor %}
+    <button type="submit">Compare</button>
+  </form>
+  {% endif %}
+  {% if links.source %}<a class="source" href="{{ links.source }}">Source</a>{% endif %}
+</header>
+
+<main id="app">
+  {% if message %}<p class="message" role="alert">{{ message }}</p>
+  {% elif not data %}
+  <div class="message">
+    <h1>Choose an image to analyse</h1>
+    <p>Pick one below or upload your own. Each run calls OCI Vision in your tenancy and is billed there.</p>
+  </div>
+  {% endif %}
+  <noscript><p class="message">This page draws its results with JavaScript, which is turned off.</p></noscript>
+</main>
+
+{% if nav or upload %}
+<footer class="strip">
+  {% if upload %}
+  <form id="upload" class="upload">
+    <label class="file"><input type="file" name="file" accept="image/*"><span>Upload an image</span></label>
+    <fieldset>
+      <legend>Features</legend>
+      {% for feature in features %}<label><input type="checkbox" name="features" value="{{ feature }}"{% if feature != "document" %} checked{% endif %}>{{ feature | capitalize }}</label>{% endfor %}
+    </fieldset>
+    <p id="status" role="status"></p>
+  </form>
+  {% endif %}
+  <nav aria-label="Bundled images">
+    {% for item in nav %}
+    <a class="thumb" href="{{ item.href }}"{% if item.live %} data-image="{{ item.filename }}"{% endif %}{% if item.current %} aria-current="page"{% endif %}><img src="{{ item.thumb }}" alt="" loading="lazy"><span>{{ item.title }}</span></a>
+    {% endfor %}
+  </nav>
+</footer>
+{% endif %}
+
+{% if data %}<script type="application/json" id="data">{{ data }}</script>{% endif %}
+{% if inline %}<script>{{ inline.js }}</script>{% else %}<script src="{{ assets }}viewer.js"></script>{% endif %}
+</body>
+</html>

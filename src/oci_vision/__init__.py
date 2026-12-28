@@ -1,8 +1,13 @@
-"""OCI Vision AI — The definitive Oracle Cloud Vision showcase."""
+"""Inspect what OCI Vision saw, how sure it was, and where it was wrong."""
 
-__version__ = "0.2.0"
+from importlib.metadata import PackageNotFoundError, version
 
-from oci_vision.core.client import VisionClient
+from oci_vision.core.client import VisionClient, VisionError
 from oci_vision.core.models import AnalysisReport
 
-__all__ = ["VisionClient", "AnalysisReport", "__version__"]
+try:
+    __version__ = version("oci-vision-ai")
+except PackageNotFoundError:  # Running from a source tree that was never installed.
+    __version__ = "0+unknown"
+
+__all__ = ["AnalysisReport", "VisionClient", "VisionError", "__version__"]

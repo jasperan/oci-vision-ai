@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -49,3 +50,34 @@ def test_cli_eval_detection_json(tmp_path: Path):
 
     assert result.exit_code == 0
     assert '"precision": 1.0' in result.output
+
+
+def test_cli_eval_accepts_a_full_report(tmp_path: Path):
+    report = tmp_path / "report.json"
+    assert (
+        runner.invoke(
+            app, ["analyze", "street_dogs.jpg", "--demo", "-f", "json", "-o", str(report)]
+        ).exit_code
+        == 0
+    )
+
+    result = runner.invoke(app, ["eval", "detection", str(report), str(report), "-f", "json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["f1"] == 1.0
+
+    result = runner.invoke(app, ["eval", "text", str(report), str(report)])
+    assert result.exit_code == 1
+    assert "without text results" in result.output
+
+
+def test_cli_eval_demo_needs_no_files():
+    result = runner.invoke(app, ["eval", "--demo"])
+    assert result.exit_code == 0
+    assert "Dog called Bull at 95.5% confidence" in result.output
+
+
+def test_cli_eval_html_shows_nested_metrics(tmp_path: Path):
+    out = tmp_path / "eval.html"
+    assert runner.invoke(app, ["eval", "--demo", "-f", "html", "--html-out", str(out)]).exit_code == 0
+    html = out.read_text(encoding="utf-8")
+    assert "<h2>Confusions</h2>" in html and "<td>Bull</td>" in html

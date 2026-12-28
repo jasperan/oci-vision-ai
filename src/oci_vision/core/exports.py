@@ -1,148 +1,95 @@
+"""Write reports to disk: JSON, a self-contained HTML inspector, or an annotated PNG."""
+
 from __future__ import annotations
 
-import html
+import base64
+import io
 import json
 from pathlib import Path
+from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from oci_vision.core.insights import report_insights
-from oci_vision.core.models import AnalysisReport
+from oci_vision.core.models import AnalysisReport, DetectionTruth
 from oci_vision.core.renderer import render_overlay
-from oci_vision.gallery import get_gallery_path
+from oci_vision.gallery import find_entry, get_gallery_path
+
+# Enough to read an invoice at 2x zoom, small enough to email.
+_EMBED_EDGE = 2048
 
 
-def build_html_report(report: AnalysisReport) -> str:
-    """Build a self-contained HTML report for an analysis result."""
-    esc = html.escape
-    image_name = esc(Path(report.image_path).stem)
-
-    features_html: list[str] = []
-    insight_items = "".join(f"<li>{esc(line)}</li>" for line in report_insights(report))
-    features_html.append(f"<h2>Insights</h2><ul>{insight_items}</ul>")
-    if report.classification:
-        rows = "".join(
-            f"<tr><td>{esc(label.name)}</td><td>{label.confidence_pct:.1f}%</td></tr>"
-            for label in report.classification.labels
+def _embed_image(path: Path) -> str:
+    """Return the image as a JPEG data URL, scaled down if it is very large."""
+    with Image.open(path) as image:
+        ImageOps.exif_transpose(image, in_place=True)  # Results are in upright coordinates; see client.py.
+        picture = (
+            ImageOps.contain(image, (_EMBED_EDGE, _EMBED_EDGE)) if max(image.size) > _EMBED_EDGE else image
         )
-        features_html.append(
-            f"<h2>Classification</h2><table border='1' cellpadding='4'>"
-            f"<tr><th>Label</th><th>Confidence</th></tr>{rows}</table>"
-        )
+        buffer = io.BytesIO()
+        picture.convert("RGB").save(buffer, format="JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
 
-    if report.detection:
-        rows = "".join(
-            f"<tr><td>{esc(obj.name)}</td><td>{obj.confidence_pct:.1f}%</td></tr>"
-            for obj in report.detection.objects
-        )
-        features_html.append(
-            f"<h2>Object Detection</h2><table border='1' cellpadding='4'>"
-            f"<tr><th>Object</th><th>Confidence</th></tr>{rows}</table>"
-        )
 
-    if report.text:
-        lines = "".join(
-            f"<p>&ldquo;{esc(line.text)}&rdquo; ({round(line.confidence * 100, 1)}%)</p>"
-            for line in report.text.lines
-        )
-        features_html.append(f"<h2>Text / OCR</h2>{lines}")
+def build_html_report(
+    report: AnalysisReport, *, demo: bool = False, truth: DetectionTruth | None = None
+) -> str:
+    """Build one HTML file holding the image, the results and the interactive inspector."""
+    from oci_vision.viewer import build_view, render_page
 
-    if report.faces:
-        features_html.append(
-            f"<h2>Face Detection</h2><p>{len(report.faces.faces)} face(s), "
-            f"{sum(len(face.landmarks) for face in report.faces.faces)} landmarks</p>"
-        )
+    source = _embed_image(resolve_source_image_path(report.image_path))
+    return render_page(view=build_view(report, src=source, demo=demo, truth=truth))
 
-    if report.document:
-        doc_parts = [
-            f"<h2>Document AI</h2><p>{len(report.document.fields)} fields, "
-            f"{len(report.document.tables)} tables</p>"
-        ]
-        for field in report.document.fields:
-            doc_parts.append(
-                f"<p>{esc(field.field_type)}: {esc(field.label)} = {esc(field.value)}</p>"
-            )
-        features_html.append("\n".join(doc_parts))
 
-    body = "\n".join(features_html) if features_html else "<p>No features analysed.</p>"
-    safe_image_path = esc(report.image_path)
-    safe_features = esc(", ".join(report.available_features))
+def _write(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
 
-    return f"""<!DOCTYPE html>
-<html>
-<head><meta charset=\"utf-8\"><title>OCI Vision AI Report — {image_name}</title>
-<style>
-body {{ font-family: system-ui, sans-serif; max-width: 900px; margin: 2em auto; padding: 0 1em; }}
-table {{ border-collapse: collapse; margin: 1em 0; }}
-th {{ background: #f0f0f0; }}
-h1 {{ color: #1a73e8; }}
-h2 {{ color: #333; border-bottom: 1px solid #ddd; padding-bottom: 0.3em; }}
-</style></head>
-<body>
-<h1>OCI Vision AI Report</h1>
-<p><strong>Image:</strong> {safe_image_path}<br>
-<strong>Elapsed:</strong> {report.elapsed_seconds:.3f}s<br>
-<strong>Features:</strong> {safe_features}</p>
-{body}
-</body></html>"""
+
+def default_report_path(image_path: str, suffix: str) -> Path:
+    return Path(f"{Path(image_path).stem}_report{suffix}")
 
 
 def write_html_report(
     report: AnalysisReport,
     output_path: str | Path | None = None,
+    *,
+    demo: bool = False,
+    truth: DetectionTruth | None = None,
 ) -> Path:
-    """Write a self-contained HTML report to disk and return the path."""
-    out_path = Path(output_path or f"{Path(report.image_path).stem}_report.html")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(build_html_report(report), encoding="utf-8")
-    return out_path
+    return _write(
+        Path(output_path or default_report_path(report.image_path, ".html")),
+        build_html_report(report, demo=demo, truth=truth),
+    )
 
 
-def build_json_report_payload(report: AnalysisReport) -> dict:
-    payload = report.model_dump()
+def build_json_report_payload(report: AnalysisReport) -> dict[str, Any]:
+    payload = report.model_dump(mode="json")
     payload["insights"] = report_insights(report)
     return payload
 
 
-def write_json_report(
-    report: AnalysisReport,
-    output_path: str | Path | None = None,
-) -> Path:
-    """Write the normalized JSON report to disk and return the path."""
-    out_path = Path(output_path or f"{Path(report.image_path).stem}_report.json")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(json.dumps(build_json_report_payload(report), indent=2), encoding="utf-8")
-    return out_path
+def write_json_report(report: AnalysisReport, output_path: str | Path | None = None) -> Path:
+    text = json.dumps(build_json_report_payload(report), indent=2, ensure_ascii=False)
+    return _write(Path(output_path or default_report_path(report.image_path, ".json")), text)
 
 
 def resolve_source_image_path(image_path: str | Path) -> Path:
-    """Resolve a local image path, including bundled gallery fixtures."""
-    source = Path(image_path)
+    """Find the pixels for an analysed image: a local file, or a bundled one by its bare name."""
+    source = Path(image_path).expanduser()
     if source.is_file():
         return source
-
-    gallery_candidate = get_gallery_path() / "images" / source.name
-    if gallery_candidate.is_file():
-        return gallery_candidate
-
-    raise FileNotFoundError(f"Could not find image file: {image_path}")
+    # Anything with a folder or bucket in it is some other image, even if the file name is the same.
+    if source.name == str(image_path) and (entry := find_entry(image_path)):
+        return get_gallery_path() / "images" / entry["filename"]
+    raise FileNotFoundError(f"No local copy of {image_path}, so there is nothing to draw on.")
 
 
-def save_overlay_image(
-    report: AnalysisReport,
-    image_path: str | Path,
-    output_path: str | Path,
-) -> Path:
-    """Render an annotated overlay image and save it to disk."""
-    source_path = resolve_source_image_path(image_path)
+def save_overlay_image(report: AnalysisReport, image_path: str | Path, output_path: str | Path) -> Path:
+    """Draw the report on its image and save it; the extension picks the format."""
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    image = Image.open(source_path)
-    try:
-        rendered = render_overlay(image, report)
-    finally:
-        image.close()
-
-    rendered.save(out_path)
+    with Image.open(resolve_source_image_path(image_path)) as image:
+        render_overlay(image, report).save(out_path)
     return out_path

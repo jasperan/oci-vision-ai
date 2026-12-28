@@ -1,4 +1,4 @@
-from oci_vision.gallery import get_gallery_path, load_manifest, get_cached_response
+from oci_vision.gallery import get_cached_response, get_gallery_path, load_manifest
 
 
 def test_gallery_path_exists():
@@ -34,7 +34,7 @@ def test_gallery_responses_exist():
 
 
 def test_get_cached_response():
-    resp = get_cached_response("dog_closeup", "classification")
+    resp = get_cached_response("street_dogs", "classification")
     assert resp is not None
     assert "labels" in resp
 

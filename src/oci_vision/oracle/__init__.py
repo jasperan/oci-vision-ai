@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from oci_vision.core.client import VisionError
+
 from .config import OracleConfig
 
 
@@ -43,8 +45,8 @@ def search_if_enabled(query: str, limit: int = 5):
     try:
         from .store import search_if_enabled as _search_if_enabled
     except ModuleNotFoundError as exc:
-        if exc.name == 'oracledb':
-            raise RuntimeError(_missing_oracle_dependency_message()) from exc
+        if exc.name == "oracledb":
+            raise VisionError(_missing_oracle_dependency_message()) from exc
         raise
 
     return _search_if_enabled(query, limit=limit)
@@ -57,19 +59,19 @@ def store_report_if_enabled(report):
     try:
         from .store import store_report_if_enabled as _store_report_if_enabled
     except ModuleNotFoundError as exc:
-        if exc.name == 'oracledb':
-            raise RuntimeError(_missing_oracle_dependency_message()) from exc
+        if exc.name == "oracledb":
+            raise VisionError(_missing_oracle_dependency_message()) from exc
         raise
 
     return _store_report_if_enabled(report)
 
 
 __all__ = [
-    'OracleConfig',
-    'connect',
-    'init_schema',
-    'reset_schema',
-    'OracleVisionStore',
-    'search_if_enabled',
-    'store_report_if_enabled',
+    "OracleConfig",
+    "connect",
+    "init_schema",
+    "reset_schema",
+    "OracleVisionStore",
+    "search_if_enabled",
+    "store_report_if_enabled",
 ]

@@ -8,8 +8,8 @@ def test_evaluate_document_result_fields_and_tables():
     prediction = DocumentResult(
         model_version="1.0",
         fields=[
-            DocumentField(field_type="KEY_VALUE", label="Invoice Number", value="INV-1001", confidence=0.98),
-            DocumentField(field_type="KEY_VALUE", label="Total Due", value="$10.00", confidence=0.96),
+            DocumentField(field_type="KEY_VALUE", label="InvoiceId", value="INV-1001", confidence=0.98),
+            DocumentField(field_type="KEY_VALUE", label="InvoiceTotal", value="$10.00", confidence=0.96),
         ],
         tables=[
             DocumentTable(
@@ -24,9 +24,9 @@ def test_evaluate_document_result_fields_and_tables():
     truth = DocumentResult(
         model_version="1.0",
         fields=[
-            DocumentField(field_type="KEY_VALUE", label="Invoice Number", value="INV-1001", confidence=1.0),
-            DocumentField(field_type="KEY_VALUE", label="Total Due", value="$10.00", confidence=1.0),
-            DocumentField(field_type="KEY_VALUE", label="Bill To", value="Example Co.", confidence=1.0),
+            DocumentField(field_type="KEY_VALUE", label="InvoiceId", value="INV-1001", confidence=1.0),
+            DocumentField(field_type="KEY_VALUE", label="InvoiceTotal", value="$10.00", confidence=1.0),
+            DocumentField(field_type="KEY_VALUE", label="CustomerName", value="Example Co.", confidence=1.0),
         ],
         tables=[
             DocumentTable(
@@ -45,3 +45,18 @@ def test_evaluate_document_result_fields_and_tables():
     assert metrics["missing_fields"] == 1
     assert metrics["field_accuracy"] == 2 / 3
     assert metrics["table_accuracy"] == 1.0
+
+
+def test_repeated_labels_are_scored_one_by_one():
+    def document(*taxes: str) -> DocumentResult:
+        return DocumentResult(
+            model_version="1",
+            fields=[
+                DocumentField(field_type="KEY_VALUE", label="Tax", value=value, confidence=1)
+                for value in taxes
+            ],
+        )
+
+    metrics = evaluate_document_result(document("1", "5", "7"), document("2", "5"))
+    assert (metrics["matched_fields"], metrics["missing_fields"], metrics["extra_fields"]) == (1, 1, 1)
+    assert metrics["field_accuracy"] == 0.5

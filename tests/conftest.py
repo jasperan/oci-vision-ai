@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import os
+import socket
 import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / 'src'
+SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
@@ -42,3 +43,22 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(skip_live)
         if "oracle" in item.keywords and not run_oracle:
             item.add_marker(skip_oracle)
+
+
+@pytest.fixture(autouse=True)
+def nothing_leaves_this_machine(request, monkeypatch, tmp_path_factory):
+    """Hide OCI credentials and refuse outbound connections, unless a test opted in to a real service.
+
+    A developer's own ``~/.oci/config`` is one missing stub away from a billed call.
+    """
+    if {"live", "oracle"} & set(request.keywords):
+        return
+    monkeypatch.setenv("OCI_CLI_CONFIG_FILE", str(tmp_path_factory.getbasetemp() / "no-oci-config"))
+    connect = socket.socket.connect
+
+    def local_only(self, address):
+        if self.family in {socket.AF_INET, socket.AF_INET6} and address[0] not in {"127.0.0.1", "::1"}:
+            raise AssertionError(f"A test tried to reach {address}")
+        return connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", local_only)

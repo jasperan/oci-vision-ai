@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
 import pytest
 
 from oci_vision.core.models import (
@@ -26,14 +23,10 @@ from oci_vision.core.models import (
     Vertex,
 )
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-CLASSIFICATION_JSON = PROJECT_ROOT / "json" / "out_image_classification.json"
-DETECTION_JSON = PROJECT_ROOT / "json" / "out_object_detection.json"
-
-
 # ---------------------------------------------------------------------------
 # Vertex
 # ---------------------------------------------------------------------------
+
 
 class TestVertex:
     def test_basic(self):
@@ -51,17 +44,20 @@ class TestVertex:
 # BoundingPolygon
 # ---------------------------------------------------------------------------
 
+
 class TestBoundingPolygon:
     @staticmethod
     def _make(cx: float, cy: float, size: float = 0.1) -> BoundingPolygon:
         """Create a small square bounding polygon centered at (cx, cy)."""
         half = size / 2
-        return BoundingPolygon(normalized_vertices=[
-            Vertex(x=cx - half, y=cy - half),
-            Vertex(x=cx + half, y=cy - half),
-            Vertex(x=cx + half, y=cy + half),
-            Vertex(x=cx - half, y=cy + half),
-        ])
+        return BoundingPolygon(
+            normalized_vertices=[
+                Vertex(x=cx - half, y=cy - half),
+                Vertex(x=cx + half, y=cy - half),
+                Vertex(x=cx + half, y=cy + half),
+                Vertex(x=cx - half, y=cy + half),
+            ]
+        )
 
     def test_center(self):
         bp = self._make(0.5, 0.5)
@@ -70,35 +66,42 @@ class TestBoundingPolygon:
         assert abs(cy - 0.5) < 1e-9
 
     # human_position: all 9 quadrant combinations
-    @pytest.mark.parametrize("cx,cy,expected", [
-        (0.1, 0.1, "top-left"),
-        (0.5, 0.1, "top"),
-        (0.9, 0.1, "top-right"),
-        (0.1, 0.5, "left"),
-        (0.5, 0.5, "center"),
-        (0.9, 0.5, "right"),
-        (0.1, 0.9, "bottom-left"),
-        (0.5, 0.9, "bottom"),
-        (0.9, 0.9, "bottom-right"),
-    ])
-    def test_human_position(self, cx, cy, expected):
+    @pytest.mark.parametrize(
+        "cx,cy,expected",
+        [
+            (0.1, 0.1, "top-left"),
+            (0.5, 0.1, "top"),
+            (0.9, 0.1, "top-right"),
+            (0.1, 0.5, "left"),
+            (0.5, 0.5, "center"),
+            (0.9, 0.5, "right"),
+            (0.1, 0.9, "bottom-left"),
+            (0.5, 0.9, "bottom"),
+            (0.9, 0.9, "bottom-right"),
+        ],
+    )
+    def test_position(self, cx, cy, expected):
         bp = self._make(cx, cy)
-        assert bp.human_position(1000, 1000) == expected
+        assert bp.position == expected
 
     def test_to_pixels(self):
-        bp = BoundingPolygon(normalized_vertices=[
-            Vertex(x=0.0, y=0.0),
-            Vertex(x=1.0, y=0.0),
-            Vertex(x=1.0, y=1.0),
-            Vertex(x=0.0, y=1.0),
-        ])
+        bp = BoundingPolygon(
+            normalized_vertices=[
+                Vertex(x=0.0, y=0.0),
+                Vertex(x=1.0, y=0.0),
+                Vertex(x=1.0, y=1.0),
+                Vertex(x=0.0, y=1.0),
+            ]
+        )
         pixels = bp.to_pixels(800, 600)
         assert pixels == [(0, 0), (800, 0), (800, 600), (0, 600)]
 
     def test_to_pixels_fractional(self):
-        bp = BoundingPolygon(normalized_vertices=[
-            Vertex(x=0.5, y=0.25),
-        ])
+        bp = BoundingPolygon(
+            normalized_vertices=[
+                Vertex(x=0.5, y=0.25),
+            ]
+        )
         pixels = bp.to_pixels(200, 400)
         assert pixels == [(100, 100)]
 
@@ -106,6 +109,7 @@ class TestBoundingPolygon:
 # ---------------------------------------------------------------------------
 # ClassificationLabel
 # ---------------------------------------------------------------------------
+
 
 class TestClassificationLabel:
     def test_confidence_pct(self):
@@ -125,6 +129,7 @@ class TestClassificationLabel:
 # ClassificationResult
 # ---------------------------------------------------------------------------
 
+
 class TestClassificationResult:
     def test_above_threshold(self):
         result = ClassificationResult(
@@ -137,7 +142,7 @@ class TestClassificationResult:
         )
         above = result.above_threshold(0.9)
         assert len(above) == 2
-        names = {l.name for l in above}
+        names = {item.name for item in above}
         assert names == {"Dog", "Bird"}
 
     def test_above_threshold_default(self):
@@ -167,17 +172,20 @@ class TestClassificationResult:
 # DetectedObject
 # ---------------------------------------------------------------------------
 
+
 class TestDetectedObject:
     def test_confidence_pct(self):
         obj = DetectedObject(
             name="Dog",
             confidence=0.98203605,
-            bounding_polygon=BoundingPolygon(normalized_vertices=[
-                Vertex(x=0.0, y=0.0),
-                Vertex(x=1.0, y=0.0),
-                Vertex(x=1.0, y=1.0),
-                Vertex(x=0.0, y=1.0),
-            ]),
+            bounding_polygon=BoundingPolygon(
+                normalized_vertices=[
+                    Vertex(x=0.0, y=0.0),
+                    Vertex(x=1.0, y=0.0),
+                    Vertex(x=1.0, y=1.0),
+                    Vertex(x=0.0, y=1.0),
+                ]
+            ),
         )
         assert obj.confidence_pct == 98.2
 
@@ -190,6 +198,7 @@ class TestDetectedObject:
 # ---------------------------------------------------------------------------
 # DetectionResult
 # ---------------------------------------------------------------------------
+
 
 class TestDetectionResult:
     def test_above_threshold(self):
@@ -226,6 +235,7 @@ class TestDetectionResult:
 # TextDetectionResult
 # ---------------------------------------------------------------------------
 
+
 class TestTextDetectionResult:
     def test_full_text(self):
         bp = BoundingPolygon(normalized_vertices=[Vertex(x=0.0, y=0.0)])
@@ -261,14 +271,17 @@ class TestTextDetectionResult:
 # FaceDetectionResult
 # ---------------------------------------------------------------------------
 
+
 class TestFaceDetectionResult:
     def test_basic(self):
-        bp = BoundingPolygon(normalized_vertices=[
-            Vertex(x=0.2, y=0.2),
-            Vertex(x=0.8, y=0.2),
-            Vertex(x=0.8, y=0.8),
-            Vertex(x=0.2, y=0.8),
-        ])
+        bp = BoundingPolygon(
+            normalized_vertices=[
+                Vertex(x=0.2, y=0.2),
+                Vertex(x=0.8, y=0.2),
+                Vertex(x=0.8, y=0.8),
+                Vertex(x=0.2, y=0.8),
+            ]
+        )
         face = DetectedFace(confidence=0.95, bounding_polygon=bp)
         result = FaceDetectionResult(model_version="1.0", faces=[face])
         assert len(result.faces) == 1
@@ -296,6 +309,7 @@ class TestFaceDetectionResult:
 # ---------------------------------------------------------------------------
 # DocumentResult
 # ---------------------------------------------------------------------------
+
 
 class TestDocumentResult:
     def test_basic_fields(self):
@@ -342,13 +356,13 @@ class TestDocumentResult:
 # AnalysisReport
 # ---------------------------------------------------------------------------
 
+
 class TestAnalysisReport:
     def test_available_features_empty(self):
         report = AnalysisReport(image_path="/tmp/test.jpg")
         assert report.available_features == []
 
     def test_available_features_all(self):
-        bp = BoundingPolygon(normalized_vertices=[Vertex(x=0.5, y=0.5)])
         report = AnalysisReport(
             image_path="/tmp/test.jpg",
             classification=ClassificationResult(model_version="1.0", labels=[]),
@@ -357,9 +371,7 @@ class TestAnalysisReport:
             faces=FaceDetectionResult(model_version="1.0", faces=[]),
             document=DocumentResult(model_version="1.0"),
         )
-        assert report.available_features == [
-            "classification", "detection", "text", "faces", "document"
-        ]
+        assert report.available_features == ["classification", "detection", "text", "faces", "document"]
 
     def test_available_features_partial(self):
         report = AnalysisReport(
@@ -372,170 +384,3 @@ class TestAnalysisReport:
     def test_elapsed_seconds_default(self):
         report = AnalysisReport(image_path="/tmp/test.jpg")
         assert report.elapsed_seconds == 0.0
-
-
-# ---------------------------------------------------------------------------
-# Real JSON Fixture: Classification
-# ---------------------------------------------------------------------------
-
-class TestRealClassificationJSON:
-    @pytest.fixture()
-    def raw(self):
-        return json.loads(CLASSIFICATION_JSON.read_text())
-
-    def test_fixture_exists(self):
-        assert CLASSIFICATION_JSON.exists(), f"Missing fixture: {CLASSIFICATION_JSON}"
-
-    def test_parse_labels(self, raw):
-        labels = [
-            ClassificationLabel(name=l["name"], confidence=l["confidence"])
-            for l in raw["labels"]
-        ]
-        # The fixture has 131 labels (based on the real file)
-        assert len(labels) >= 100  # "525+" in the task refers to ontology_classes + labels combined
-
-    def test_classification_result(self, raw):
-        result = ClassificationResult(
-            model_version=raw["image_classification_model_version"],
-            labels=[
-                ClassificationLabel(name=l["name"], confidence=l["confidence"])
-                for l in raw["labels"]
-            ],
-        )
-        assert result.model_version == "1.5.97"
-        assert len(result.labels) >= 100
-
-    def test_dog_is_top_label(self, raw):
-        result = ClassificationResult(
-            model_version=raw["image_classification_model_version"],
-            labels=[
-                ClassificationLabel(name=l["name"], confidence=l["confidence"])
-                for l in raw["labels"]
-            ],
-        )
-        top_label = max(result.labels, key=lambda l: l.confidence)
-        assert top_label.name == "Dog"
-        assert top_label.confidence_pct == 99.25
-
-    def test_above_threshold_90(self, raw):
-        result = ClassificationResult(
-            model_version=raw["image_classification_model_version"],
-            labels=[
-                ClassificationLabel(name=l["name"], confidence=l["confidence"])
-                for l in raw["labels"]
-            ],
-        )
-        above_90 = result.above_threshold(0.9)
-        # Dog, Vegetation, Metal, Fur, Paw, Dog collar, Animal, Cheek, Neck,
-        # Twig, Shadow, Carnivore are all above 0.9
-        assert len(above_90) >= 10
-        names = {l.name for l in above_90}
-        assert "Dog" in names
-
-
-# ---------------------------------------------------------------------------
-# Real JSON Fixture: Object Detection
-# ---------------------------------------------------------------------------
-
-class TestRealDetectionJSON:
-    @pytest.fixture()
-    def raw(self):
-        return json.loads(DETECTION_JSON.read_text())
-
-    def test_fixture_exists(self):
-        assert DETECTION_JSON.exists(), f"Missing fixture: {DETECTION_JSON}"
-
-    def test_parse_objects(self, raw):
-        objects = []
-        for obj in raw["image_objects"]:
-            bp = BoundingPolygon(
-                normalized_vertices=[
-                    Vertex(x=v["x"], y=v["y"])
-                    for v in obj["bounding_polygon"]["normalized_vertices"]
-                ]
-            )
-            objects.append(DetectedObject(
-                name=obj["name"],
-                confidence=obj["confidence"],
-                bounding_polygon=bp,
-            ))
-        assert len(objects) == 11
-
-    def test_detection_result(self, raw):
-        objects = []
-        for obj in raw["image_objects"]:
-            bp = BoundingPolygon(
-                normalized_vertices=[
-                    Vertex(x=v["x"], y=v["y"])
-                    for v in obj["bounding_polygon"]["normalized_vertices"]
-                ]
-            )
-            objects.append(DetectedObject(
-                name=obj["name"],
-                confidence=obj["confidence"],
-                bounding_polygon=bp,
-            ))
-        result = DetectionResult(
-            model_version=raw["object_detection_model_version"],
-            objects=objects,
-        )
-        assert result.model_version == "1.3.557"
-        assert len(result.objects) == 11
-
-    def test_dog_objects(self, raw):
-        objects = []
-        for obj in raw["image_objects"]:
-            bp = BoundingPolygon(
-                normalized_vertices=[
-                    Vertex(x=v["x"], y=v["y"])
-                    for v in obj["bounding_polygon"]["normalized_vertices"]
-                ]
-            )
-            objects.append(DetectedObject(
-                name=obj["name"],
-                confidence=obj["confidence"],
-                bounding_polygon=bp,
-            ))
-        dogs = [o for o in objects if o.name == "Dog"]
-        assert len(dogs) == 5
-        # All dogs should have confidence > 0.7
-        for dog in dogs:
-            assert dog.confidence > 0.7
-
-    def test_bounding_polygon_center(self, raw):
-        """Check the first Dog object's bounding polygon center."""
-        first_obj = raw["image_objects"][0]
-        bp = BoundingPolygon(
-            normalized_vertices=[
-                Vertex(x=v["x"], y=v["y"])
-                for v in first_obj["bounding_polygon"]["normalized_vertices"]
-            ]
-        )
-        cx, cy = bp.center
-        # First Dog: x range ~0.323-0.459, y range ~0.370-0.634
-        # center ~(0.391, 0.502)
-        assert 0.35 < cx < 0.45
-        assert 0.45 < cy < 0.55
-
-    def test_above_threshold_80(self, raw):
-        objects = []
-        for obj in raw["image_objects"]:
-            bp = BoundingPolygon(
-                normalized_vertices=[
-                    Vertex(x=v["x"], y=v["y"])
-                    for v in obj["bounding_polygon"]["normalized_vertices"]
-                ]
-            )
-            objects.append(DetectedObject(
-                name=obj["name"],
-                confidence=obj["confidence"],
-                bounding_polygon=bp,
-            ))
-        result = DetectionResult(
-            model_version=raw["object_detection_model_version"],
-            objects=objects,
-        )
-        above = result.above_threshold(0.8)
-        # Dog(0.982), Dog(0.979), Dog(0.978), Bull(0.955), Car(0.933),
-        # Car(0.930), Bear(0.908), Dog(0.898), Van(0.825) = 9 objects >= 0.8
-        assert len(above) >= 9

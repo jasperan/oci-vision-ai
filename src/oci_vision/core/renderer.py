@@ -1,253 +1,146 @@
-"""Render visual overlays (bounding boxes, landmarks, OCR highlights,
-classification labels) on images using Pillow.
-
-Takes a PIL Image and an AnalysisReport, returns a **new** RGB PIL Image
-with the overlays composited on top.
-"""
+"""Draw a report onto its image with Pillow."""
 
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 
+from oci_vision.core.marks import Mark, build_marks, percent
 from oci_vision.core.models import AnalysisReport
 
-# ---------------------------------------------------------------------------
-# Colour palette – 8 distinct colours cycled for object classes
-# ---------------------------------------------------------------------------
-_PALETTE: list[tuple[int, int, int]] = [
-    (255, 0, 0),       # red
-    (0, 200, 0),       # green
-    (0, 120, 255),     # blue
-    (255, 165, 0),     # orange
-    (200, 0, 200),     # magenta
-    (0, 200, 200),     # cyan
-    (255, 255, 0),     # yellow
-    (180, 105, 255),   # light purple
-]
+_FONT = Path(__file__).parents[1] / "viewer" / "static" / "fonts" / "IBMPlexSansCondensed-Medium.ttf"
+_INK = (17, 17, 17, 255)
+_FILL_ALPHA = {"line": 34, "field": 40, "cell": 0, "table": 0, "object": 0, "face": 0}
 
-_FACE_LANDMARK_COLOR = (80, 120, 255)   # blue
-_OCR_HIGHLIGHT_COLOR = (255, 255, 0)    # yellow
-_LABEL_BG_COLOR = (0, 0, 0, 160)        # semi-transparent black
-_LABEL_TEXT_COLOR = (255, 255, 255, 255) # white
+Box = tuple[float, float, float, float]
 
-_BOX_WIDTH = 2
-_LANDMARK_RADIUS = 4
-
-# ---------------------------------------------------------------------------
-# Font helper
-# ---------------------------------------------------------------------------
 
 @lru_cache(maxsize=8)
-def _load_font(size: int = 14) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Try DejaVu Sans, fall back to Pillow default."""
-    for path in (
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    ):
-        try:
-            return ImageFont.truetype(path, size)
-        except (IOError, OSError):
-            continue
-    return ImageFont.load_default()
+def _load_font(size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(_FONT), size)
 
 
-# ---------------------------------------------------------------------------
-# Internal drawing helpers
-# ---------------------------------------------------------------------------
-
-def _text_bbox(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-) -> tuple[int, int]:
-    """Return (width, height) of rendered *text* using *font*."""
-    bbox = draw.textbbox((0, 0), text, font=font)
-    return bbox[2] - bbox[0], bbox[3] - bbox[1]
+def _overlap(a: Box, b: Box) -> float:
+    return max(0.0, min(a[2], b[2]) - max(a[0], b[0])) * max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
-def _draw_label(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    x: int,
-    y: int,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-    text_color: tuple[int, ...] = _LABEL_TEXT_COLOR,
-    bg_color: tuple[int, ...] = _LABEL_BG_COLOR,
-    pad: int = 3,
-    text_size: tuple[int, int] | None = None,
-) -> None:
-    """Draw *text* at (*x*, *y*) with a semi-transparent background pill."""
-    tw, th = text_size or _text_bbox(draw, text, font)
-    draw.rectangle(
-        [x, y, x + tw + 2 * pad, y + th + 2 * pad],
-        fill=bg_color,
+def place_label(
+    anchor: Box, size: tuple[float, float], taken: list[Box], canvas: tuple[int, int], *, beside: bool = False
+) -> Box:
+    """Pick the spot around *anchor* that covers the least of what is already placed.
+
+    ``beside`` keeps the label off the row above and below, which on a document hold other text.
+    """
+    left, top, right, bottom = anchor
+    w, h = size
+    middle = (top + bottom - h) / 2
+    candidates = (
+        [(right, middle), (left - w, middle)]
+        if beside
+        else [
+            (left, top - h),
+            (right - w, top - h),
+            (left, top),
+            (right - w, top),
+            (left, bottom - h),
+            (right - w, bottom - h),
+            (left, bottom),
+            (right - w, bottom),
+        ]
     )
-    draw.text((x + pad, y + pad), text, fill=text_color, font=font)
+    best, best_cost = None, float("inf")
+    for x, y in candidates:
+        x = min(max(x, 0), max(canvas[0] - w, 0))
+        y = min(max(y, 0), max(canvas[1] - h, 0))
+        box = (x, y, x + w, y + h)
+        cost = sum(_overlap(box, other) for other in taken)
+        if cost < best_cost:
+            best, best_cost = box, cost
+        if cost == 0:
+            break
+    return best
 
 
-def _draw_detections(
-    draw: ImageDraw.ImageDraw,
-    report: AnalysisReport,
-    img_w: int,
-    img_h: int,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-) -> None:
-    if report.detection is None:
-        return
-    seen_names: dict[str, int] = {}
-    for obj in report.detection.objects:
-        # Assign a colour index per unique class name
-        if obj.name not in seen_names:
-            seen_names[obj.name] = len(seen_names)
-        color = _PALETTE[seen_names[obj.name] % len(_PALETTE)]
-        rgba_color = (*color, 255)
-
-        pixels = obj.bounding_polygon.to_pixels(img_w, img_h)
-        if len(pixels) >= 2:
-            draw.polygon(pixels, outline=rgba_color)
-            # Thicken by drawing multiple offset polygons
-            for offset in range(1, _BOX_WIDTH):
-                shifted = [(x + offset, y + offset) for x, y in pixels]
-                draw.polygon(shifted, outline=rgba_color)
-
-        # Label: "Name XX%" at top of bounding box
-        pct = round(obj.confidence * 100)
-        label = f"{obj.name} {pct}%"
-        top_x = min(p[0] for p in pixels) if pixels else 0
-        top_y = min(p[1] for p in pixels) if pixels else 0
-        tw, th = _text_bbox(draw, label, font)
-        # Position label just above the box (or at box top if no room)
-        label_y = max(0, top_y - th - 8)
-        _draw_label(
-            draw,
-            label,
-            top_x,
-            label_y,
-            font,
-            text_color=(*color, 255),
-            text_size=(tw, th),
+def _draw_mark(draw: ImageDraw.ImageDraw, mark: Mark, size: tuple[int, int], stroke: int) -> Box:
+    w, h = size
+    points = [(x * w, y * h) for x, y in mark.polygon]
+    rgb = ImageColor.getrgb(mark.color)
+    if alpha := _FILL_ALPHA[mark.kind]:
+        draw.polygon(points, fill=(*rgb, alpha))
+    width = max(1, stroke // 2) if mark.kind in {"cell", "line"} else stroke
+    # Closing past the first vertex joins the last corner too.
+    ring = [*points, points[0], points[1]]
+    if mark.kind in {"object", "face"}:
+        draw.line(ring, fill=(0, 0, 0, 110), width=width + max(2, stroke // 2), joint="curve")
+    draw.line(ring, fill=(*rgb, 255), width=width, joint="curve")
+    for x, y, _ in mark.points:
+        r = stroke * 1.6
+        draw.ellipse(
+            [x * w - r, y * h - r, x * w + r, y * h + r],
+            fill=(*rgb, 255),
+            outline=(0, 0, 0, 170),
+            width=max(1, stroke // 3),
         )
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return min(xs), min(ys), max(xs), max(ys)
 
 
-def _draw_classification(
-    draw: ImageDraw.ImageDraw,
-    report: AnalysisReport,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+def _draw_labels(
+    draw: ImageDraw.ImageDraw, items: list[tuple[Mark, Box]], size: tuple[int, int], font
 ) -> None:
-    if report.classification is None:
-        return
-    # Show the top labels as floating tags at top-left, stacked vertically
-    x, y = 8, 8
-    for label in report.classification.labels[:5]:  # cap at 5 for readability
-        pct = round(label.confidence * 100)
-        text = f"{label.name} {pct}%"
-        tw, th = _text_bbox(draw, text, font)
-        _draw_label(draw, text, x, y, font, text_size=(tw, th))
-        y += th + 10
+    ascent, descent = font.getmetrics()
+    pad = font.size * 0.34
+    taken: list[Box] = [anchor for mark, anchor in items if mark.kind == "field"]
+    for mark, anchor in items:
+        extent = (draw.textlength(mark.caption, font=font) + 2 * pad, ascent + descent)
+        box = place_label(anchor, extent, taken, size, beside=mark.kind == "field")
+        taken.append(box)
+        draw.rectangle(box, fill=(*ImageColor.getrgb(mark.color), 255))
+        draw.text((box[0] + pad, box[1]), mark.caption, fill=_INK, font=font)
 
 
-def _draw_text_regions(
-    draw: ImageDraw.ImageDraw,
-    report: AnalysisReport,
-    img_w: int,
-    img_h: int,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-) -> None:
-    if report.text is None:
-        return
-    highlight = (*_OCR_HIGHLIGHT_COLOR, 50)  # semi-transparent yellow
-    outline = (*_OCR_HIGHLIGHT_COLOR, 200)
-    for line in report.text.lines:
-        pixels = line.bounding_polygon.to_pixels(img_w, img_h)
-        if len(pixels) >= 2:
-            draw.polygon(pixels, fill=highlight, outline=outline)
-        # Draw extracted text label above the region
-        top_x = min(p[0] for p in pixels) if pixels else 0
-        top_y = min(p[1] for p in pixels) if pixels else 0
-        _draw_label(draw, line.text, top_x, max(0, top_y - 18), font)
-
-
-def _draw_faces(
-    draw: ImageDraw.ImageDraw,
-    report: AnalysisReport,
-    img_w: int,
-    img_h: int,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-) -> None:
-    if report.faces is None:
-        return
-    face_outline = (*_FACE_LANDMARK_COLOR, 200)
-    landmark_fill = (*_FACE_LANDMARK_COLOR, 255)
-    for face in report.faces.faces:
-        # Bounding box
-        pixels = face.bounding_polygon.to_pixels(img_w, img_h)
-        if len(pixels) >= 2:
-            draw.polygon(pixels, outline=face_outline)
-            for offset in range(1, _BOX_WIDTH):
-                shifted = [(x + offset, y + offset) for x, y in pixels]
-                draw.polygon(shifted, outline=face_outline)
-
-        # Confidence label
-        pct = round(face.confidence * 100)
-        label = f"Face {pct}%"
-        top_x = min(p[0] for p in pixels) if pixels else 0
-        top_y = min(p[1] for p in pixels) if pixels else 0
-        tw, th = _text_bbox(draw, label, font)
-        _draw_label(
-            draw,
-            label,
-            top_x,
-            max(0, top_y - th - 8),
-            font,
-            text_size=(tw, th),
+def _draw_classification(draw: ImageDraw.ImageDraw, report: AnalysisReport, font) -> None:
+    ascent, descent = font.getmetrics()
+    pad = font.size * 0.4
+    y = pad
+    for label in report.classification.labels[:5]:
+        text = f"{label.name} {percent(label.confidence)}"
+        draw.rectangle(
+            [pad, y, pad * 3 + draw.textlength(text, font=font), y + ascent + descent], fill=(17, 17, 17, 205)
         )
+        draw.text((pad * 2, y), text, fill=(255, 255, 255, 255), font=font)
+        y += (ascent + descent) * 1.12
 
-        # Landmarks as filled circles
-        r = _LANDMARK_RADIUS
-        for lm in face.landmarks:
-            cx = int(lm.x * img_w)
-            cy = int(lm.y * img_h)
-            draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=landmark_fill)
-
-
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
 
 def render_overlay(
-    image: Image.Image,
-    report: AnalysisReport,
-    selected_features: set[str] | None = None,
+    image: Image.Image, report: AnalysisReport, selected_features: set[str] | None = None
 ) -> Image.Image:
-    """Composite visual overlays onto *image* based on *report*.
+    """Return a new RGB image with the report drawn on it. *image* is never modified."""
+    base = ImageOps.exif_transpose(image).convert("RGB")  # Results are in upright coordinates; see client.py.
+    marks = build_marks(report, selected_features)
+    show_labels = report.classification is not None and (
+        selected_features is None or "classification" in selected_features
+    )
+    if not marks and not show_labels:
+        return base
 
-    Returns a **new** RGB :class:`~PIL.Image.Image` – the original is
-    never mutated.
-    """
-    selected_features = selected_features or set(report.available_features)
+    # Skewed quads need anti-aliasing: draw at 2x and average down, unless the photo is already huge.
+    scale = 2 if base.width * base.height <= 12_000_000 else 1
+    size = (base.width * scale, base.height * scale)
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer, "RGBA")
+    unit = max(base.width, base.height) / 1000
+    font = _load_font(round(max(11, unit * 15) * scale))
+    stroke = round(max(2, unit * 1.8) * scale)
 
-    # Early-out: nothing to draw
-    if not report.available_features or not selected_features:
-        return image.convert("RGB")
-
-    img_w, img_h = image.size
-    font = _load_font(max(12, img_h // 40))
-
-    # Draw directly on an RGBA canvas to avoid an extra alpha-composite pass.
-    canvas = image.convert("RGBA")
-    draw = ImageDraw.Draw(canvas, "RGBA")
-
-    # Layer order: text regions first (they have semi-transparent fill),
-    # then detection boxes, faces, and finally classification tags on top.
-    if "text" in selected_features:
-        _draw_text_regions(draw, report, img_w, img_h, font)
-    if "detection" in selected_features:
-        _draw_detections(draw, report, img_w, img_h, font)
-    if "faces" in selected_features:
-        _draw_faces(draw, report, img_w, img_h, font)
-    if "classification" in selected_features:
+    anchors = [(mark, _draw_mark(draw, mark, size, stroke)) for mark in marks]
+    _draw_labels(draw, [(mark, box) for mark, box in anchors if mark.caption], size, font)
+    if show_labels:
         _draw_classification(draw, report, font)
 
-    return canvas.convert("RGB")
+    if scale > 1:
+        layer = layer.reduce(scale)
+    base.paste(layer, (0, 0), layer)
+    return base

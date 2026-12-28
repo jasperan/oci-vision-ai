@@ -48,25 +48,31 @@ class OracleVisionStore:
     def _extract_chunks(self, report: AnalysisReport) -> list[tuple[str, str]]:
         chunks: list[tuple[str, str]] = []
         if report.classification and report.classification.labels:
-            chunks.append((
-                "classification",
-                " ".join(label.name for label in report.classification.labels[:10]),
-            ))
+            chunks.append(
+                (
+                    "classification",
+                    " ".join(label.name for label in report.classification.labels[:10]),
+                )
+            )
         if report.detection and report.detection.objects:
-            chunks.append((
-                "detection",
-                " ".join(obj.name for obj in report.detection.objects),
-            ))
+            chunks.append(
+                (
+                    "detection",
+                    " ".join(obj.name for obj in report.detection.objects),
+                )
+            )
         if report.text and report.text.full_text:
             chunks.append(("text", report.text.full_text))
         if report.document:
             if report.document.full_text:
                 chunks.append(("document_text", report.document.full_text))
             if report.document.fields:
-                chunks.append((
-                    "document_fields",
-                    "\n".join(f"{field.label}: {field.value}" for field in report.document.fields),
-                ))
+                chunks.append(
+                    (
+                        "document_fields",
+                        "\n".join(f"{field.label}: {field.value}" for field in report.document.fields),
+                    )
+                )
         return [(kind, text) for kind, text in chunks if text.strip()]
 
     def store_report(self, report: AnalysisReport) -> str:
@@ -114,7 +120,7 @@ class OracleVisionStore:
             FROM vision_vectors
             ORDER BY VECTOR_DISTANCE(embedding, :query_vec, COSINE)
             FETCH FIRST {int(limit)} ROWS ONLY
-            """,
+            """,  # noqa: S608 (limit is an int)
             {"query_vec": query_vec},
         )
         rows = cursor.fetchall()

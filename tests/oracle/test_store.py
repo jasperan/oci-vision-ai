@@ -9,7 +9,7 @@ from oci_vision.oracle.store import OracleVisionStore
 @pytest.mark.oracle
 def test_store_report_inserts_run_and_vectors(oracle_connection):
     client = VisionClient(demo=True)
-    report = client.analyze("invoice_demo.png", features=["document"])
+    report = client.analyze("invoice_1001.jpg", features=["document"])
     store = OracleVisionStore(oracle_connection)
 
     run_id = store.store_report(report)

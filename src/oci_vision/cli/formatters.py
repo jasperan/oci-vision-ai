@@ -1,323 +1,353 @@
-"""Rich-based output formatting for terminal display of Vision AI results."""
+"""Terminal output. Colours on results match the overlay; everything else stays plain."""
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
-from rich.console import Console
-from rich.panel import Panel
+from rich.console import Console, Group, RenderableType
+from rich.markup import escape
+from rich.padding import Padding
+from rich.segment import SegmentLines
 from rich.table import Table
+from rich.text import Text
 
+from oci_vision.core.exports import resolve_source_image_path
+from oci_vision.core.insights import review_flags
+from oci_vision.core.marks import class_colors, percent
 from oci_vision.core.models import AnalysisReport
+from oci_vision.core.terminal_image import draw_preview
+from oci_vision.gallery import find_entry
+from oci_vision.workflows.receipts import parse_amount, reconcile
 
 console = Console()
 
 
-def _bar(fraction: float, width: int = 30) -> str:
-    """Return a Unicode bar chart string like ``████████░░░░░░░░``."""
-    filled = int(round(fraction * width))
-    empty = width - filled
-    return "\u2588" * filled + "\u2591" * empty
-
-
-def _format_header(report: AnalysisReport, demo: bool = False) -> Panel:
-    """Build a Rich Panel showing image path, mode, and elapsed time."""
-    mode = "[bold yellow]Demo[/bold yellow]" if demo else "[bold green]Live[/bold green]"
-    features_str = ", ".join(report.available_features) if report.available_features else "none"
-
-    lines = [
-        f"[bold]Image:[/bold] {report.image_path}",
-        f"[bold]Mode:[/bold]  {mode}",
-        f"[bold]Time:[/bold]  {report.elapsed_seconds:.3f}s",
-        f"[bold]Features:[/bold] {features_str}",
-    ]
-    body = "\n".join(lines)
-    return Panel(body, title="[bold cyan]OCI Vision AI Analysis[/bold cyan]", border_style="cyan")
-
-
-def _format_classification(report: AnalysisReport) -> Panel | None:
-    """Build a Rich Panel with horizontal bar charts for classification labels."""
-    if report.classification is None:
-        return None
-
-    lines = []
-    for label in report.classification.labels[:10]:
-        pct = label.confidence_pct
-        bar = _bar(label.confidence)
-        lines.append(f"  {label.name:<25} {bar} {pct:>6.2f}%")
-
-    if not lines:
-        return None
-
-    body = "\n".join(lines)
-    return Panel(body, title="[bold magenta]Classification[/bold magenta]", border_style="magenta")
-
-
-def _format_detection(report: AnalysisReport) -> Table | None:
-    """Build a Rich Table for detected objects."""
-    if report.detection is None:
-        return None
-    if not report.detection.objects:
-        return None
-
-    table = Table(title="[bold red]Object Detection[/bold red]", border_style="red")
-    table.add_column("Object", style="bold")
-    table.add_column("Confidence", justify="right")
-    table.add_column("Location", justify="center")
-
-    for obj in report.detection.objects:
-        pct = f"{obj.confidence_pct:.1f}%"
-        # Use a default image size for human_position (normalised so 1.0 x 1.0 works)
-        pos = obj.bounding_polygon.human_position(1.0, 1.0)
-        table.add_row(obj.name, pct, pos)
-
+def _grid(*justify: str, header: list[str] | None = None) -> Table:
+    table = Table(
+        box=None, show_header=header is not None, header_style="dim", padding=(0, 2, 0, 0), pad_edge=False
+    )
+    for index, side in enumerate(justify):
+        table.add_column(header[index] if header else "", justify=side, no_wrap=side == "right")
     return table
 
 
-def _format_text(report: AnalysisReport) -> Panel | None:
-    """Build a Rich Panel for OCR / text detection results."""
-    if report.text is None:
-        return None
-    if not report.text.lines:
-        return None
-
-    lines = []
-    for tl in report.text.lines:
-        pct = round(tl.confidence * 100, 1)
-        lines.append(f'  [italic]"{tl.text}"[/italic]  ({pct}%)')
-
-    body = "\n".join(lines)
-    return Panel(body, title="[bold green]Text / OCR[/bold green]", border_style="green")
+def _section(title: str, note: str, body: RenderableType) -> RenderableType:
+    heading = Text.assemble((title, "bold"), ("  " + note if note else "", "dim"))
+    return Group(heading, Padding(body, (0, 0, 1, 2), expand=False))
 
 
-def _format_faces(report: AnalysisReport) -> Panel | None:
-    """Build a Rich Panel for face detection results."""
-    if report.faces is None:
-        return None
-
-    face_count = len(report.faces.faces)
-    total_landmarks = sum(len(f.landmarks) for f in report.faces.faces)
-
-    body = f"  Faces detected: [bold]{face_count}[/bold]\n  Total landmarks: [bold]{total_landmarks}[/bold]"
-
-    for i, face in enumerate(report.faces.faces, 1):
-        pct = round(face.confidence * 100, 1)
-        lm_count = len(face.landmarks)
-        body += f"\n  Face {i}: {pct}% confidence, {lm_count} landmarks"
-
-    return Panel(body, title="[bold blue]Face Detection[/bold blue]", border_style="blue")
+def _swatch(color: str) -> Text:
+    return Text("■", style=color)
 
 
-def _format_document(report: AnalysisReport) -> Panel | None:
-    """Build a Rich Panel for document AI results."""
-    if report.document is None:
-        return None
+def _provenance(image: str) -> str:
+    """Say where a replayed result came from. Every screen that shows demo data must."""
+    entry = find_entry(image)
+    recorded = entry is not None and entry["provenance"]["kind"] == "recorded"
+    return "recorded OCI response" if recorded else "stand-in data, not an OCI response"
 
-    field_count = len(report.document.fields)
-    table_count = len(report.document.tables)
 
-    lines = [
-        f"  Fields: [bold]{field_count}[/bold]",
-        f"  Tables: [bold]{table_count}[/bold]",
+def _header(image: str, note: str) -> Text:
+    return Text.assemble((image, "bold"), ("  " + note, "dim"))
+
+
+def _classification(report: AnalysisReport) -> RenderableType:
+    labels = report.classification.labels
+    table = _grid("left", "right")
+    for label in labels[:8]:
+        table.add_row(escape(label.name), percent(label.confidence))
+    more = f"top 8 of {len(labels)}" if len(labels) > 8 else str(len(labels))
+    return _section("Labels", more, table)
+
+
+def _detection(report: AnalysisReport) -> RenderableType:
+    colors = class_colors(report)
+    table = _grid("left", "left", "right", "left")
+    for obj in sorted(report.detection.objects, key=lambda o: o.confidence, reverse=True):
+        table.add_row(
+            _swatch(colors[obj.name]),
+            escape(obj.name),
+            percent(obj.confidence),
+            Text(obj.bounding_polygon.position.replace("-", " "), style="dim"),
+        )
+    flags = [
+        Text(flag, style="yellow") for flag in review_flags(report.detection) if flag.startswith("One box")
     ]
-
-    for field in report.document.fields[:10]:
-        pct = round(field.confidence * 100, 1)
-        lines.append(f"  [{field.field_type}] {field.label}: {field.value} ({pct}%)")
-
-    for i, tbl in enumerate(report.document.tables, 1):
-        lines.append(f"  Table {i}: {tbl.row_count} rows x {tbl.column_count} cols")
-
-    body = "\n".join(lines)
-    return Panel(body, title="[bold yellow]Document AI[/bold yellow]", border_style="yellow")
+    return _section("Objects", str(len(report.detection.objects)), Group(table, *flags))
 
 
-def format_report(report: AnalysisReport, *, demo: bool = False) -> None:
-    """Print a beautifully formatted Rich report to the terminal.
-
-    Parameters
-    ----------
-    report : AnalysisReport
-        The analysis results to display.
-    demo : bool
-        Whether the results came from demo mode (affects header badge).
-    """
-    console.print()
-    console.print(_format_header(report, demo=demo))
-
-    cls_panel = _format_classification(report)
-    if cls_panel is not None:
-        console.print(cls_panel)
-
-    det_table = _format_detection(report)
-    if det_table is not None:
-        console.print(det_table)
-
-    text_panel = _format_text(report)
-    if text_panel is not None:
-        console.print(text_panel)
-
-    face_panel = _format_faces(report)
-    if face_panel is not None:
-        console.print(face_panel)
-
-    doc_panel = _format_document(report)
-    if doc_panel is not None:
-        console.print(doc_panel)
-
-    console.print()
+def _text(report: AnalysisReport) -> RenderableType:
+    table = _grid("left", "right")
+    for line in report.text.lines:
+        table.add_row(escape(line.text), Text(percent(line.confidence), style="dim"))
+    return _section("Text", f"{len(report.text.lines)} lines", table)
 
 
-def output_comparison(comparison: dict[str, Any], output_format: str) -> None:
-    """Render a side-by-side comparison summary as JSON or Rich tables."""
-    if output_format == "json":
-        print(json.dumps(comparison, indent=2))
-        return
-
-    console.print(Panel.fit(
-        f"Compare: {comparison['left_image']} vs {comparison['right_image']}",
-        border_style="cyan",
-    ))
-
-    summary = Table(title="Comparison Summary", border_style="cyan")
-    summary.add_column("Metric", style="bold")
-    summary.add_column("Value")
-    summary.add_row("Shared features", ", ".join(comparison["shared_features"]) or "none")
-    summary.add_row("Left only", ", ".join(comparison["left_only_features"]) or "none")
-    summary.add_row("Right only", ", ".join(comparison["right_only_features"]) or "none")
-    summary.add_row(
-        "Top label",
-        f"{comparison['top_label_change']['left']} → {comparison['top_label_change']['right']}",
-    )
-    summary.add_row("Object delta", str(comparison["object_count_delta"]))
-    summary.add_row("OCR line delta", str(comparison["ocr_line_delta"]))
-    summary.add_row("Face delta", str(comparison["face_count_delta"]))
-    summary.add_row("Document field delta", str(comparison["document_field_delta"]))
-    if comparison["ocr_similarity"] is not None:
-        summary.add_row("OCR similarity", f"{comparison['ocr_similarity']:.3f}")
-    console.print(summary)
-
-    if comparison["object_deltas"]:
-        object_table = Table(title="Object Deltas", border_style="magenta")
-        object_table.add_column("Object", style="bold")
-        object_table.add_column("Left", justify="right")
-        object_table.add_column("Right", justify="right")
-        object_table.add_column("Δ", justify="right")
-        for item in comparison["object_deltas"]:
-            object_table.add_row(item["name"], str(item["left"]), str(item["right"]), str(item["delta"]))
-        console.print(object_table)
-
-
-def output_batch_summary(batch: dict, output_format: str) -> None:
-    """Render an aggregate batch summary as JSON or Rich tables."""
-    if output_format == "json":
-        print(json.dumps(batch, indent=2))
-        return
-
-    console.print(Panel.fit(f"Batch analysis: {batch['report_count']} image(s)", border_style="cyan"))
-
-    report_table = Table(title="Per-image Summary", border_style="cyan")
-    report_table.add_column("Image", style="bold")
-    report_table.add_column("Features")
-    report_table.add_column("Top label")
-    report_table.add_column("Objects", justify="right")
-    report_table.add_column("OCR", justify="right")
-    report_table.add_column("Doc fields", justify="right")
-    for report in batch["reports"]:
-        report_table.add_row(
-            report["image"],
-            ", ".join(report["features"]),
-            report["top_label"],
-            str(report["object_count"]),
-            str(report["ocr_line_count"]),
-            str(report["document_field_count"]),
+def _faces(report: AnalysisReport) -> RenderableType:
+    table = _grid("left", "right", "left")
+    for number, face in enumerate(report.faces.faces, 1):
+        table.add_row(
+            f"Face {number}", percent(face.confidence), Text(f"{len(face.landmarks)} landmarks", style="dim")
         )
-    console.print(report_table)
-
-    aggregate = Table(title="Aggregate Summary", border_style="magenta")
-    aggregate.add_column("Metric", style="bold")
-    aggregate.add_column("Value")
-    aggregate.add_row("Feature coverage", json.dumps(batch["feature_coverage"], indent=2))
-    aggregate.add_row("Top labels", json.dumps(batch["top_labels"], indent=2))
-    aggregate.add_row("Object counts", json.dumps(batch["object_counts"], indent=2))
-    aggregate.add_row("Total faces", str(batch["total_faces"]))
-    aggregate.add_row("Total OCR lines", str(batch["total_ocr_lines"]))
-    aggregate.add_row("Total document fields", str(batch["total_document_fields"]))
-    console.print(aggregate)
+    return _section("Faces", str(len(report.faces.faces)), table)
 
 
-def output_showcase(snapshot: dict) -> None:
-    """Render a showcase snapshot as a stack of Rich tables."""
+def _document(report: AnalysisReport) -> RenderableType:
+    document = report.document
+    fields = _grid("left", "left", "right")
+    for item in document.fields:
+        fields.add_row(
+            Text(item.title, style="dim"), escape(item.value), Text(percent(item.confidence), style="dim")
+        )
+    parts: list[RenderableType] = [_section("Fields", str(len(document.fields)), fields)]
+    for table in document.tables:
+        header = table.header_rows or [""] * table.column_count
+        numeric = [
+            all(parse_amount(row[i]) is not None for row in table.body_rows if i < len(row))
+            for i in range(len(header))
+        ]
+        rows = _grid(*("right" if n else "left" for n in numeric), header=[escape(name) for name in header])
+        for row in table.body_rows:
+            rows.add_row(*(escape(value) for value in row))
+        parts.append(_section("Table", f"{table.row_count} × {table.column_count}", rows))
+    if checks := reconcile(document):
+        parts.append(_section("Arithmetic", "", checks_table(checks)))
+    return Group(*parts)
+
+
+def checks_table(checks: list[dict[str, Any]]) -> Table:
+    table = _grid("left", "left")
+    for check in checks:
+        result = (
+            Text(f"{check['stated']} ✓", style="green")
+            if check["ok"]
+            else Text(f"comes to {check['computed']}, the page says {check['stated']}", style="bold red")
+        )
+        table.add_row(escape(check["check"]), result)
+    return table
+
+
+_SECTIONS = {
+    "classification": _classification,
+    "detection": _detection,
+    "text": _text,
+    "faces": _faces,
+    "document": _document,
+}
+
+
+def report_body(report: AnalysisReport) -> RenderableType:
+    """Every section of a report, for the terminal and the cockpit alike."""
+    parts: list[RenderableType] = [Text(f"OCI reported: {error}", style="red") for error in report.errors]
+    parts += [_SECTIONS[name](report) for name in report.available_features]
+    return Group(*parts) if parts else Text("Nothing was recorded for the features you asked for.")
+
+
+def format_report(report: AnalysisReport, *, demo: bool = False, preview: bool = False) -> None:
+    """Print a report. ``preview`` draws the image first, which only makes sense in a real terminal."""
+    console.print()
     console.print(
-        Panel.fit(
-            f"OCI Vision AI showcase • {snapshot['asset_count']} assets • "
-            f"{len(snapshot['batch']['feature_coverage'])} features • "
-            f"{snapshot['workflow_count']} workflows",
-            border_style="cyan",
+        _header(
+            report.image_path,
+            _provenance(report.image_path) if demo else f"live, {report.elapsed_seconds:.2f} s",
         )
     )
+    if preview:
+        try:
+            path = resolve_source_image_path(report.image_path)
+            columns, rows = min(console.width - 2, 100), max(12, min(console.height - 12, 28))
+            console.print(SegmentLines(draw_preview(path, report, columns, rows), new_lines=True))
+        except OSError:
+            pass  # An Object Storage image or a PDF has no local pixels to show.
+    console.print()
+    console.print(report_body(report))
 
-    headline_table = Table(title="Headline Insights", border_style="cyan")
-    headline_table.add_column("Insight")
-    for line in snapshot["headlines"]:
-        headline_table.add_row(line)
-    console.print(headline_table)
 
-    gallery_table = Table(title="Gallery Coverage", border_style="cyan")
-    gallery_table.add_column("Image", style="bold")
-    gallery_table.add_column("Features")
-    gallery_table.add_column("Top label")
-    gallery_table.add_column("Objects", justify="right")
-    gallery_table.add_column("OCR", justify="right")
-    gallery_table.add_column("Doc", justify="right")
-    for item in snapshot["gallery"]:
-        summary = item["summary"]
-        gallery_table.add_row(
-            item["filename"],
-            ", ".join(item["recommended_features"]),
-            summary["top_label"],
-            str(summary["object_count"]),
-            str(summary["ocr_line_count"]),
-            str(summary["document_field_count"]),
+def comparison_body(comparison: dict[str, Any]) -> RenderableType:
+    left, right = comparison["left_image"], comparison["right_image"]
+    table = _grid("left", "left", "left", header=["", escape(left), escape(right)])
+    for change in comparison["document_table_changes"]:
+        table.add_row(
+            f"{escape(change['row_label'])}: {escape(change['header'])}",
+            escape(change["left"] or "absent"),
+            escape(change["right"] or "absent"),
         )
-    console.print(gallery_table)
+    for change in comparison["document_field_changes"]:
+        table.add_row(
+            escape(change["title"]), escape(change["left"] or "absent"), escape(change["right"] or "absent")
+        )
+    for change in comparison["object_deltas"]:
+        if change["delta"]:
+            table.add_row(f"{escape(change['name'])} count", str(change["left"]), str(change["right"]))
+    if "classification" in comparison["shared_features"] and comparison["top_label_change"]["changed"]:
+        table.add_row(
+            "Top label",
+            escape(comparison["top_label_change"]["left"]),
+            escape(comparison["top_label_change"]["right"]),
+        )
+    if "faces" in comparison["shared_features"] and comparison["face_count_delta"]:
+        table.add_row(
+            "Faces",
+            str(comparison["left_summary"]["face_count"]),
+            str(comparison["right_summary"]["face_count"]),
+        )
+    if comparison["ocr_similarity"] is not None:
+        table.add_row("Text similarity", percent(comparison["ocr_similarity"]), "")
+    shared = comparison["shared_features"]
+    note = f"compared: {', '.join(shared)}" if shared else "no features in common"
+    return _section("Differences", note, table if table.row_count else Text("Nothing to report."))
 
-    workflow_table = Table(title="Workflow Packs", border_style="magenta")
-    workflow_table.add_column("Workflow", style="bold")
-    workflow_table.add_column("Key output")
-    workflow_table.add_row(
-        "receipt",
-        snapshot["workflows"]["receipt"]["fields"].get("Invoice Number", "No invoice number"),
-    )
-    workflow_table.add_row(
-        "shelf",
-        json.dumps(snapshot["workflows"]["shelf"]["objects"], indent=2),
-    )
-    workflow_table.add_row(
-        "inspection",
-        json.dumps(snapshot["workflows"]["inspection"], indent=2),
-    )
-    workflow_table.add_row(
-        "archive-search",
-        json.dumps(snapshot["workflows"]["archive_search"], indent=2),
-    )
-    console.print(workflow_table)
 
-    if snapshot["comparisons"]:
-        comparison_table = Table(title="Preset Comparisons", border_style="green")
-        comparison_table.add_column("Comparison", style="bold")
-        comparison_table.add_column("Label shift")
-        comparison_table.add_column("Object Δ", justify="right")
-        comparison_table.add_column("OCR Δ", justify="right")
-        comparison_table.add_column("Doc Δ", justify="right")
-        for item in snapshot["comparisons"]:
-            summary = item["summary"]
-            comparison_table.add_row(
-                item["title"],
-                f"{summary['top_label_change']['left']} → {summary['top_label_change']['right']}",
-                str(summary["object_count_delta"]),
-                str(summary["ocr_line_delta"]),
-                str(summary["document_field_delta"]),
+def _sources(images: list[str], demo: bool) -> None:
+    console.print()
+    if demo:
+        for image in images:
+            console.print(_header(image, _provenance(image)))
+        console.print()
+
+
+def format_comparison(comparison: dict[str, Any], *, demo: bool = False) -> None:
+    _sources([comparison["left_image"], comparison["right_image"]], demo)
+    console.print(comparison_body(comparison))
+
+
+def format_batch(batch: dict[str, Any], *, demo: bool = False) -> None:
+    table = _grid(
+        "left",
+        "left",
+        "right",
+        "right",
+        "right",
+        "right",
+        header=["Image", "Top label", "Objects", "Text lines", "Faces", "Fields"],
+    )
+    for item in batch["reports"]:
+        counts = (
+            item["object_count"],
+            item["ocr_line_count"],
+            item["face_count"],
+            item["document_field_count"],
+        )
+        table.add_row(
+            escape(item["image"]),
+            escape(item["top_label"]),
+            *(str(n) if n else Text("·", style="dim") for n in counts),
+        )
+    _sources([item["image"] for item in batch["reports"]], demo)
+    console.print(_section("Batch", f"{batch['report_count']} images", table))
+    if batch["object_counts"]:
+        console.print(
+            _section(
+                "Objects across all images",
+                "",
+                ", ".join(f"{escape(name)} {n}" for name, n in batch["object_counts"].items()),
             )
-        console.print(comparison_table)
+        )
+
+
+def _rounded(score: float | None) -> str:
+    return "n/a" if score is None else f"{score:.0%}"
+
+
+def format_showcase(snapshot: dict[str, Any]) -> None:
+    console.print()
+    for item in snapshot["gallery"]:
+        lines = [Text(line) for line in item["insights"]]
+        if scores := item["evaluation"]:
+            lines.append(
+                Text(
+                    f"Against ground truth: precision {_rounded(scores['precision'])}, recall {scores['recall']:.0%}"
+                )
+            )
+        console.print(_section(item["filename"], _provenance(item["filename"]), Group(*lines)))
+
+
+def workflow_body(kind: str, summary: dict[str, Any]) -> RenderableType:
+    table = _grid("left", "left")
+    for key, value in summary.items():
+        if key in {
+            "checks",
+            "titles",
+            "line_items",
+            "reconciled",
+            "field_count",
+            "table_count",
+            "page_count",
+        } or value in ("", [], {}):
+            continue
+        if key == "matches":
+            value = "\n".join(f"{match['image']}: {'; '.join(match['hits'])}" for match in value)
+        elif isinstance(value, dict):
+            titles = summary.get("titles", {})
+            value = "\n".join(
+                f"{titles.get(name, name)}: {percent(v) if isinstance(v, float) else v}"
+                for name, v in value.items()
+            )
+        elif isinstance(value, list):
+            value = "\n".join(map(str, value))
+        table.add_row(Text(key.replace("_", " "), style="dim"), escape(str(value)))
+    parts = [_section(kind.replace("-", " ").capitalize(), "", table)]
+    if summary.get("checks"):
+        verdict = "adds up" if summary["reconciled"] else "does not add up"
+        parts.append(_section("Arithmetic", verdict, checks_table(summary["checks"])))
+    return Group(*parts)
+
+
+def format_workflow(
+    kind: str, summary: dict[str, Any], *, images: list[str] | None = None, demo: bool = False
+) -> None:
+    _sources(images or [], demo)
+    console.print(workflow_body(kind, summary))
+
+
+def format_evaluation(kind: str, metrics: dict[str, Any]) -> None:
+    console.print()
+    if kind != "detection":
+        table = _grid("left", "right")
+        for key, value in metrics.items():
+            table.add_row(key.replace("_", " "), f"{value:.3f}" if isinstance(value, float) else str(value))
+        console.print(_section(f"{kind.capitalize()} evaluation", "", table))
+        return
+    table = _grid(
+        "left",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        "right",
+        header=["Class", "Labelled", "Predicted", "Correct", "Precision", "Recall", "AP"],
+    )
+    for name, row in metrics["per_class"].items():
+        # With nothing labelled there is no recall to speak of, only false alarms.
+        recall = (
+            [percent(row["recall"]), f"{row['average_precision']:.2f}"] if row["truth"] else ["n/a", "n/a"]
+        )
+        precision = percent(row["precision"]) if row["predicted"] else "n/a"
+        table.add_row(
+            escape(name),
+            str(row["truth"]),
+            str(row["predicted"]),
+            str(row["true_positives"]),
+            precision,
+            *recall,
+        )
+    total = metrics["true_positives"] + metrics["false_negatives"]
+    table.add_row(
+        Text("All", style="bold"),
+        str(total),
+        str(metrics["true_positives"] + metrics["false_positives"]),
+        str(metrics["true_positives"]),
+        Text("n/a" if metrics["precision"] is None else percent(metrics["precision"]), style="bold"),
+        Text(percent(metrics["recall"]), style="bold"),
+        "",
+    )
+    console.print(_section("Detection against ground truth", f"IoU ≥ {metrics['iou_threshold']:g}", table))
+    if metrics["confusions"]:
+        lines = [
+            Text(
+                f"{c['actual']} called {c['predicted']} at {percent(c['confidence'])} confidence", style="red"
+            )
+            for c in metrics["confusions"]
+        ]
+        console.print(_section("Right box, wrong label", str(len(lines)), Group(*lines)))

@@ -1,406 +1,242 @@
-"""Tests for the OCI Vision AI web dashboard (FastAPI + HTMX)."""
+from __future__ import annotations
 
-from io import BytesIO
+import json
+import re
 
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
 
+from oci_vision.core.client import VisionError
+from oci_vision.core.models import AnalysisReport
+from oci_vision.gallery import get_gallery_path
 from oci_vision.web.app import create_app
 
 
-def _gallery_upload(name: str) -> tuple[str, BytesIO, str]:
-    from oci_vision.gallery import get_gallery_path
-
-    path = get_gallery_path() / "images" / name
-    return name, BytesIO(path.read_bytes()), "image/jpeg"
+def _client(demo: bool = True, base_url: str = "http://localhost:8000", **options) -> AsyncClient:
+    return AsyncClient(transport=ASGITransport(app=create_app(demo=demo, **options)), base_url=base_url)
 
 
-@pytest.fixture
-def app():
-    return create_app(demo=True)
+def _data(html: str) -> dict:
+    return json.loads(re.search(r'id="data">(.*?)</script>', html, re.S)[1])
 
 
 @pytest.fixture
-def live_app():
-    return create_app(demo=False)
+def analysed(monkeypatch):
+    """Replace the live client and record what the HTTP layer asks it to analyse."""
+    targets: list[tuple[str, object]] = []
 
-
-@pytest.mark.asyncio
-async def test_index(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/")
-        assert resp.status_code == 200
-        assert "OCI Vision" in resp.text
-        assert "cdn.tailwindcss.com" not in resp.text
-        assert "unpkg.com/htmx.org" not in resp.text
-        assert "/static/styles.css" in resp.text
-        assert "/static/htmx-2.0.0.min.js" in resp.text
-
-
-@pytest.mark.asyncio
-async def test_gallery_page(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/gallery")
-        assert resp.status_code == 200
-        assert "dog_closeup" in resp.text
-
-
-@pytest.mark.asyncio
-async def test_compare_page(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/compare")
-        assert resp.status_code == 200
-        assert "Compare" in resp.text
-
-
-@pytest.mark.asyncio
-async def test_showcase_page(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/showcase")
-        assert resp.status_code == 200
-        assert "Showcase" in resp.text
-        assert "Workflow packs" in resp.text
-
-
-@pytest.mark.asyncio
-async def test_compare_page_renders_comparison_results(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/compare", params={"left": "dog_closeup.jpg", "right": "sign_board.png"})
-        assert resp.status_code == 200
-        assert "Deltas" in resp.text
-        assert "dog_closeup.jpg" in resp.text
-        assert "sign_board.png" in resp.text
-
-
-@pytest.mark.asyncio
-async def test_showcase_page_renders_demo_snapshot(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/showcase")
-        assert resp.status_code == 200
-        assert "Showcase" in resp.text
-        assert "Headline insights" in resp.text
-        assert "Invoice number" in resp.text
-
-
-@pytest.mark.asyncio
-async def test_showcase_page_is_demo_only(live_app):
-    transport = ASGITransport(app=live_app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/showcase")
-        assert resp.status_code == 404
-        assert "demo mode only" in resp.text.lower()
-
-
-@pytest.mark.asyncio
-async def test_report_page_for_gallery_image(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/report/dog_closeup.jpg")
-        assert resp.status_code == 200
-        assert 'class="page-title">Report<' in resp.text
-        assert "Insights" in resp.text
-
-
-@pytest.mark.asyncio
-async def test_report_page_tolerates_overlay_failure(app, monkeypatch):
-    def explode(*args, **kwargs):
-        raise RuntimeError("overlay boom")
-
-    monkeypatch.setattr("oci_vision.core.renderer.render_overlay", explode)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/report/dog_closeup.jpg")
-        assert resp.status_code == 200
-        assert "No overlay for this plate" in resp.text
-
-
-@pytest.mark.asyncio
-async def test_report_page_unknown_demo_image_returns_404(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/report/mystery.png")
-        assert resp.status_code == 404
-        assert "Demo asset not found" in resp.text
-
-
-@pytest.mark.asyncio
-async def test_analyze_endpoint(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/analyze",
-            json={"image": "dog_closeup.jpg", "features": ["classification"]},
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "classification" in data
-        assert data["insights"]
-
-
-@pytest.mark.asyncio
-async def test_analyze_endpoint_rejects_empty_feature_selection(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/analyze",
-            json={"image": "dog_closeup.jpg", "features": []},
-        )
-        assert resp.status_code == 400
-        assert "Select at least one feature" in resp.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_analyze_endpoint_surfaces_connection_error(app, monkeypatch):
-    def explode(*args, **kwargs):
-        raise ConnectionError("socket dropped")
-
-    monkeypatch.setattr("oci_vision.core.client.VisionClient.analyze", explode)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/analyze",
-            json={"image": "dog_closeup.jpg", "features": ["classification"]},
-        )
-        assert resp.status_code == 502
-        assert "socket dropped" in resp.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_gallery_api(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/api/gallery")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert len(data["images"]) >= 1
-
-
-@pytest.mark.asyncio
-async def test_search_api_without_oracle_enabled(app, monkeypatch):
-    monkeypatch.delenv("OCI_VISION_ENABLE_ORACLE", raising=False)
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/api/search", params={"query": "invoice"})
-        assert resp.status_code == 200
-        assert resp.json()["results"] == []
-
-
-@pytest.mark.asyncio
-async def test_analyze_upload_endpoint(app):
-    """Test multipart file upload analyze endpoint with a real bundled demo image."""
-    file_name, buf, content_type = _gallery_upload("dog_closeup.jpg")
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/analyze-upload",
-            files={"file": (file_name, buf, content_type)},
-            data={"features": "classification,detection"},
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "image_path" in data
-        assert "classification" in data
-        assert "feature_overlays" in data
-        assert data["insights"]
-
-
-@pytest.mark.asyncio
-async def test_analyze_upload_endpoint_rejects_unknown_demo_upload(app):
-    from PIL import Image
-
-    img = Image.new("RGB", (10, 10), color=(255, 0, 0))
-    buf = BytesIO()
-    img.save(buf, format="PNG")
-    buf.seek(0)
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/analyze-upload",
-            files={"file": ("random.png", buf, "image/png")},
-            data={"features": "classification"},
-        )
-        assert resp.status_code == 400
-        assert "Demo asset not found" in resp.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_analyze_upload_endpoint_rejects_non_image_file(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/analyze-upload",
-            files={"file": ("notes.txt", BytesIO(b"hello"), "text/plain")},
-            data={"features": "classification"},
-        )
-        assert resp.status_code == 400
-        assert "Only image uploads are supported" in resp.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_analyze_upload_endpoint_rejects_empty_feature_selection(app):
-    file_name, buf, content_type = _gallery_upload("dog_closeup.jpg")
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/analyze-upload",
-            files={"file": (file_name, buf, content_type)},
-            data={"features": ""},
-        )
-        assert resp.status_code == 400
-        assert "Select at least one feature" in resp.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_analyze_upload_endpoint_tolerates_overlay_failure(app, monkeypatch):
-    def explode(*args, **kwargs):
-        raise RuntimeError("overlay boom")
-
-    monkeypatch.setattr("oci_vision.core.renderer.render_overlay", explode)
-
-    file_name, buf, content_type = _gallery_upload("dog_closeup.jpg")
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/analyze-upload",
-            files={"file": (file_name, buf, content_type)},
-            data={"features": "classification"},
-        )
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["overlay_base64"] is None
-        assert data["feature_overlays"] == {}
-
-
-@pytest.mark.asyncio
-async def test_analyze_upload_endpoint_rejects_oversized_file(app):
-    too_large = BytesIO(b"0" * ((20 * 1024 * 1024) + 1))
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post(
-            "/api/analyze-upload",
-            files={"file": ("dog_closeup.jpg", too_large, "image/jpeg")},
-            data={"features": "classification"},
-        )
-        assert resp.status_code == 413
-        assert "20 MB" in resp.json()["detail"]
-
-
-@pytest.mark.asyncio
-async def test_static_files(app):
-    """Test that static files are served."""
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/static/app.js")
-        assert resp.status_code == 200
-        assert "text/javascript" in resp.headers.get("content-type", "")
-
-        styles = await client.get("/static/styles.css")
-        assert styles.status_code == 200
-        assert "text/css" in styles.headers.get("content-type", "")
-
-        htmx = await client.get("/static/htmx-2.0.0.min.js")
-        assert htmx.status_code == 200
-        assert "javascript" in htmx.headers.get("content-type", "")
-
-
-class _RecordingClient:
-    """Stands in for the live SDK client: records what the HTTP layer asks it to analyse."""
-
-    def __init__(self):
-        self.targets = []
-
-    def analyze(self, image, features="all", **kwargs):
-        from oci_vision.core.models import AnalysisReport
-
-        self.targets.append(image)
+    def analyze(self, image, features="all", **_):
+        targets.append((image, features))
         return AnalysisReport(image_path=image)
 
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("name", ["/etc/hostname", "oci://bucket/secret.png", "../../etc/hostname", "nope.png"])
-async def test_live_mode_refuses_non_gallery_locators(monkeypatch, name):
-    recorder = _RecordingClient()
-    app = create_app(demo=False)
-    monkeypatch.setattr("oci_vision.core.client.VisionClient.analyze", lambda self, *a, **k: recorder.analyze(*a, **k))
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post("/api/analyze", json={"image": name, "features": ["classification"]})
-        assert resp.status_code == 404
-        resp = await client.get("/compare", params={"left": name, "right": "dog_closeup.jpg"})
-        assert "Unknown gallery image" in resp.text
-        resp = await client.get("/report/" + name.replace("/", "%2F"))
-        assert resp.status_code == 404
-    assert recorder.targets == []
+    monkeypatch.setattr("oci_vision.core.client.VisionClient.analyze", analyze)
+    return targets
 
 
-@pytest.mark.asyncio
-async def test_live_mode_analyses_gallery_images_by_gallery_path(monkeypatch):
-    from oci_vision.gallery import get_gallery_path
-
-    recorder = _RecordingClient()
-    app = create_app(demo=False)
-    monkeypatch.setattr("oci_vision.core.client.VisionClient.analyze", lambda self, *a, **k: recorder.analyze(*a, **k))
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.post("/api/analyze", json={"image": "dog_closeup.jpg", "features": ["classification"]})
-        assert resp.status_code == 200
-    assert recorder.targets == [str(get_gallery_path() / "images" / "dog_closeup.jpg")]
+# -- Pages --------------------------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_oversized_bodies_are_refused_before_the_handler(app):
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        big = b"0" * (25 * 1024 * 1024)
-        resp = await client.post(
-            "/api/analyze-upload",
-            files={"file": ("a.png", big, "image/png")},
-            data={"features": "classification"},
+async def test_landing_page_shows_the_judged_response():
+    async with _client() as client:
+        response = await client.get("/")
+    data = _data(response.text)
+    assert data["name"] == "street_dogs.jpg"
+    assert sum(obj["found_by"] is None for obj in data["truth"]["objects"]) == 9
+
+
+async def test_pages_need_no_inline_script_and_say_so():
+    async with _client() as client:
+        for path in ("/", "/compare"):
+            response = await client.get(path)
+            policy = response.headers["content-security-policy"]
+            assert "default-src 'self'" in policy and "script-src" not in policy
+            assert not re.search(r"<script(?![^>]*(?:src=|application/json))", response.text)
+            assert not re.search(r"\son\w+=", response.text.split('id="data"')[0])
+
+
+async def test_every_asset_a_page_names_is_served():
+    async with _client() as client:
+        html = (await client.get("/")).text
+        targets = re.findall(r'(?:src|href)="(/[^"]*)"', html) + [_data(html)["src"]]
+        targets += [
+            "/static/" + path
+            for path in re.findall(r'url\("([^"]+)"\)', (await client.get("/static/viewer.css")).text)
+        ]
+        for target in targets:
+            assert (await client.get(target)).status_code == 200, target
+
+
+async def test_compare_defaults_to_the_two_invoices():
+    async with _client() as client:
+        data = _data((await client.get("/compare")).text)
+    assert len(data["changes"]) == 3
+
+
+@pytest.mark.parametrize("path", ["/?image=nope.png", "/compare?left=nope.png", "/gallery-image/nope.png"])
+async def test_unknown_images_are_404_with_a_reason(path):
+    async with _client() as client:
+        response = await client.get(path)
+    assert response.status_code == 404
+    assert "Unknown gallery image: nope.png" in response.text
+
+
+async def test_image_names_are_escaped():
+    async with _client() as client:
+        response = await client.get("/", params={"image": "<script>alert(1)</script>"})
+    assert "<script>alert" not in response.text
+
+
+# -- Live mode ----------------------------------------------------------------------------------------
+
+
+async def test_live_pages_never_call_oci_on_load(analysed):
+    async with _client(demo=False) as client:
+        for path in ("/", "/?image=street_dogs.jpg", "/compare"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            assert 'id="data"' not in response.text
+    assert analysed == []
+
+
+@pytest.mark.parametrize(
+    "name", ["/etc/hostname", "oci://bucket/secret.png", "../../etc/hostname", "nope.png", "street_dogs"]
+)
+async def test_live_api_refuses_anything_but_gallery_images(analysed, name):
+    async with _client(demo=False) as client:
+        response = await client.post("/api/analyze", json={"image": name, "features": ["classification"]})
+    assert response.status_code == 404
+    assert analysed == []
+
+
+async def test_live_api_analyses_the_bundled_file(analysed):
+    async with _client(demo=False) as client:
+        response = await client.post(
+            "/api/analyze", json={"image": "street_dogs.jpg", "features": "ocr,faces"}
         )
-        assert resp.status_code == 413
+    assert response.status_code == 200
+    assert analysed == [(str(get_gallery_path() / "images" / "street_dogs.jpg"), ["text", "faces"])]
 
-        async def stream():  # chunked, no Content-Length
+
+async def test_live_upload_hides_the_temporary_path(analysed):
+    async with _client(demo=False) as client:
+        response = await client.post(
+            "/api/analyze-upload", files={"file": ("../../me.png", b"x", "image/png")}
+        )
+    body = response.json()
+    assert response.status_code == 200
+    assert body["image_path"] == body["view"]["name"] == "me.png"
+
+
+@pytest.mark.parametrize("name", ["..", "a" * 300 + ".png"])
+async def test_awkward_upload_names_are_analysed(analysed, name):
+    async with _client(demo=False) as client:
+        response = await client.post("/api/analyze-upload", files={"file": (name, b"x", "image/png")})
+    assert response.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({}, 200),  # A script, not a browser.
+        ({"Sec-Fetch-Site": "same-origin", "Origin": "http://localhost:8000"}, 200),
+        ({"Origin": "http://localhost:8000"}, 200),
+        ({"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"}, 403),
+        ({"Sec-Fetch-Site": "same-site", "Origin": "http://localhost:3000"}, 403),
+        ({"Origin": "https://evil.example"}, 403),
+        ({"Origin": "null"}, 403),
+    ],
+)
+async def test_other_sites_cannot_spend_the_users_money(analysed, headers, status):
+    async with _client(demo=False) as client:
+        response = await client.post(
+            "/api/analyze-upload", files={"file": ("a.png", b"x", "image/png")}, headers=headers
+        )
+    assert response.status_code == status
+    assert len(analysed) == (status == 200)
+
+
+@pytest.mark.parametrize(
+    ("url", "status"),
+    [
+        ("http://127.0.0.1:8000", 200),
+        ("http://192.168.1.20:8000", 200),
+        ("http://[::1]:8000", 200),
+        ("http://studio.example.com", 200),
+        ("http://evil.example:8000", 400),
+    ],
+)
+async def test_only_known_host_names_are_served(url, status):
+    async with _client(base_url=url, allowed_hosts=["studio.example.com"]) as client:
+        assert (await client.get("/api/gallery")).status_code == status
+
+
+# -- API ----------------------------------------------------------------------------------------------
+
+
+async def test_analyze_returns_the_report_and_the_view():
+    async with _client() as client:
+        body = (
+            await client.post("/api/analyze", json={"image": "street_dogs.jpg", "features": ["detection"]})
+        ).json()
+    assert body["available_features"] == ["detection"]
+    assert body["insights"][0].startswith("11 objects")
+    assert body["view"]["marks"][0]["label"] == "Dog"
+
+
+@pytest.mark.parametrize(
+    ("features", "message"), [([], "Select at least one feature"), (["colour"], "Unknown feature: colour")]
+)
+async def test_bad_features_are_400(features, message):
+    async with _client() as client:
+        response = await client.post("/api/analyze", json={"image": "street_dogs.jpg", "features": features})
+    assert response.status_code == 400
+    assert message in response.json()["detail"]
+
+
+async def test_oci_failures_are_502(monkeypatch):
+    def refuse(*_, **__):
+        raise VisionError("OCI Vision returned 429")
+
+    monkeypatch.setattr("oci_vision.core.client.VisionClient.analyze", refuse)
+    async with _client() as client:
+        response = await client.post("/api/analyze", json={"image": "street_dogs.jpg"})
+    assert (response.status_code, response.json()["detail"]) == (502, "OCI Vision returned 429")
+
+
+async def test_search_is_empty_without_oracle(monkeypatch):
+    monkeypatch.delenv("OCI_VISION_ENABLE_ORACLE", raising=False)
+    async with _client() as client:
+        assert (await client.get("/api/search", params={"query": "invoice"})).json() == {"results": []}
+
+
+@pytest.mark.parametrize(
+    ("file", "status", "message"),
+    [
+        (("random.png", b"x", "image/png"), 400, "no recorded response"),
+        (("notes.txt", b"hello", "text/plain"), 400, "JPEG and PNG"),
+        (("empty.png", b"", "image/png"), 400, "empty"),
+        (("big.png", b"0" * (8 * 1024 * 1024 + 1), "image/png"), 413, "8 MB"),
+    ],
+)
+async def test_uploads_that_cannot_be_analysed_say_why(file, status, message):
+    async with _client() as client:
+        response = await client.post("/api/analyze-upload", files={"file": file})
+    assert response.status_code == status
+    assert message in response.json()["detail"]
+
+
+async def test_oversized_bodies_are_refused_before_the_handler():
+    async with _client() as client:
+        response = await client.post(
+            "/api/analyze-upload", files={"file": ("a.png", b"0" * (25 * 1024 * 1024), "image/png")}
+        )
+        assert response.status_code == 413
+
+        async def stream():  # Chunked, so there is no Content-Length to check first.
             for _ in range(3):
                 yield b"x" * (30 * 1024)
 
-        resp = await client.post("/api/analyze", content=stream(), headers={"content-type": "application/json"})
-        assert resp.status_code == 413
-
-
-@pytest.mark.asyncio
-async def test_upload_overlay_skips_non_allowlisted_formats_and_huge_images(app):
-    from io import BytesIO
-
-    from PIL import Image
-
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        eps = b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\nshowpage\n"
-        resp = await client.post(
-            "/api/analyze-upload",
-            files={"file": ("dog_closeup.jpg", eps, "image/png")},
-            data={"features": "classification"},
+        response = await client.post(
+            "/api/analyze", content=stream(), headers={"content-type": "application/json"}
         )
-        assert resp.json()["overlay_base64"] is None
-
-        buf = BytesIO()
-        Image.new("1", (7000, 7000)).save(buf, format="PNG")  # 49 Mpx, tiny on the wire
-        resp = await client.post(
-            "/api/analyze-upload",
-            files={"file": ("dog_closeup.jpg", buf.getvalue(), "image/png")},
-            data={"features": "classification"},
-        )
-        assert resp.json()["overlay_base64"] is None
+        assert response.status_code == 413

@@ -3,7 +3,6 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-
 SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "dependency_audit.py"
 SPEC = importlib.util.spec_from_file_location("dependency_audit_script", SCRIPT_PATH)
 MODULE = importlib.util.module_from_spec(SPEC)

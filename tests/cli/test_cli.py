@@ -1,211 +1,170 @@
-"""CLI tests using Typer's CliRunner — all in demo mode (no OCI creds)."""
+from __future__ import annotations
 
 import json
+import re
+import shlex
 from pathlib import Path
 
+import pytest
+from PIL import Image
 from typer.testing import CliRunner
 
 from oci_vision.cli.app import app
 
 runner = CliRunner()
+ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_cli_help():
-    result = runner.invoke(app, ["--help"])
-    assert result.exit_code == 0
-    assert "OCI Vision" in result.output or "oci-vision" in result.output
+@pytest.fixture(autouse=True)
+def in_tmp(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
 
 
-def test_cli_analyze_demo():
-    result = runner.invoke(app, ["analyze", "dog_closeup.jpg", "--demo"])
-    assert result.exit_code == 0
-    assert "Dog" in result.output
+def run(*args: str, code: int = 0) -> str:
+    result = runner.invoke(app, list(args))
+    assert result.exit_code == code, result.output
+    return result.output
 
 
-def test_cli_classify_demo():
-    result = runner.invoke(app, ["classify", "dog_closeup.jpg", "--demo"])
-    assert result.exit_code == 0
-    assert "Dog" in result.output
+@pytest.mark.parametrize(
+    ("command", "image", "expected"),
+    [
+        ("classify", "street_dogs.jpg", "Dog collar"),
+        ("detect", "street_dogs.jpg", "One box, two labels: Bear 90.8% and Dog 89.8%"),
+        ("ocr", "departures_board.jpg", "Budapest-Keleti"),
+        ("faces", "apollo11_crew.jpg", "5 landmarks"),
+        ("document", "invoice_1001_revised.jpg", "1,314.00"),
+    ],
+)
+def test_single_feature_commands_show_their_result(command, image, expected):
+    assert expected in run(command, image, "--demo")
 
 
-def test_cli_detect_demo():
-    result = runner.invoke(app, ["detect", "dog_closeup.jpg", "--demo"])
-    assert result.exit_code == 0
-    assert "Dog" in result.output
+def test_output_says_whether_a_response_is_real():
+    assert "recorded OCI response" in run("analyze", "street_dogs.jpg", "--demo")
+    assert "stand-in data, not an OCI response" in run("analyze", "invoice_1001.jpg", "--demo")
 
 
-def test_cli_ocr_demo():
-    result = runner.invoke(app, ["ocr", "sign_board.png", "--demo"])
-    assert result.exit_code == 0
-    assert "STOP" in result.output
+def test_json_survives_narrow_terminals(monkeypatch):
+    """Rich would wrap long strings at the terminal width and break the JSON."""
+    monkeypatch.setenv("COLUMNS", "20")
+    for args in (
+        ["analyze", "departures_board.jpg", "--demo", "-f", "json"],
+        ["workflow", "inspection", "street_dogs.jpg", "--demo", "-f", "json"],
+        ["compare", "invoice_1001.jpg", "invoice_1001_revised.jpg", "--demo", "-f", "json"],
+        ["batch", "street_dogs.jpg", "invoice_1001.jpg", "--demo", "-f", "json"],
+        ["showcase", "--demo", "-f", "json"],
+    ):
+        assert json.loads(run(*args))
 
 
-def test_cli_faces_demo():
-    result = runner.invoke(app, ["faces", "portrait_demo.png", "--demo"])
-    assert result.exit_code == 0
-    assert "Face" in result.output
+def test_html_report_defaults_to_the_image_name():
+    run("analyze", "street_dogs.jpg", "--demo", "-f", "html")
+    assert '"verdict":"wrong"' in Path("street_dogs_report.html").read_text(encoding="utf-8")
 
 
-def test_cli_document_demo():
-    result = runner.invoke(app, ["document", "invoice_demo.png", "--demo"])
-    assert result.exit_code == 0
-    assert "Invoice Number" in result.output
+def test_saving_an_overlay_keeps_json_output_clean():
+    assert json.loads(run("analyze", "street_dogs.jpg", "--demo", "-f", "json", "--save-overlay", "o.png"))
+    assert Path("o.png").exists()
 
 
-def test_cli_classify_accepts_model_id_in_demo():
-    result = runner.invoke(app, ["classify", "dog_closeup.jpg", "--demo", "--model-id", "ocid1.model.oc1..demo"])
-    assert result.exit_code == 0
-    assert "Dog" in result.output
+def test_threshold_hides_detections():
+    data = json.loads(run("analyze", "street_dogs.jpg", "--demo", "-f", "json", "--threshold", "0.95"))
+    assert len(data["detection"]["objects"]) == 4
 
 
-def test_cli_analyze_json_output():
-    result = runner.invoke(
-        app, ["analyze", "dog_closeup.jpg", "--demo", "--output-format", "json"]
+def test_mistakes_are_explained_without_a_traceback():
+    assert "Bundled images: apollo11_crew.jpg" in run("analyze", "missing.png", "--demo", code=1)
+    assert "Image file not found: missing.png" in run("analyze", "missing.png", code=1)
+    assert "Unknown feature: colour" in run(
+        "analyze", "street_dogs.jpg", "--demo", "--features", "colour", code=1
     )
-    assert result.exit_code == 0
-    data = json.loads(result.output)
-    assert "classification" in data
-    assert data["insights"]
+    assert "'yaml' is not one of" in run("analyze", "street_dogs.jpg", "--demo", "-f", "yaml", code=2)
+    assert "--query is required" in run("workflow", "archive-search", "invoice_1001.jpg", "--demo", code=2)
 
 
-def test_cli_analyze_html_output_creates_report():
-    with runner.isolated_filesystem():
-        result = runner.invoke(
-            app, ["analyze", "dog_closeup.jpg", "--demo", "--output-format", "html"]
-        )
-        report_path = Path("dog_closeup_report.html")
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["a.jpg", "-o", "r.json"], "needs --output-format"),
+        (["a.jpg", "-f", "html", "-o", "folder"], "is a folder"),
+        (["a.jpg", "-f", "json", "-o", "a.jpg/r.json"], "Cannot write"),
+        (["a.jpg", "--save-overlay", "o.xyz"], "ending in .png"),
+        (["oci://bucket/a.jpg", "-f", "html"], "local copy"),
+        (["a.pdf", "-f", "html"], "PDF"),
+    ],
+)
+def test_bad_outputs_are_refused_before_the_billed_call(monkeypatch, args, message):
+    def billed(*_, **__):
+        raise AssertionError("OCI was called")
 
-        assert result.exit_code == 0
-        assert report_path.exists()
-        assert "HTML report saved to" in result.output
-
-
-def test_cli_analyze_save_overlay_creates_png():
-    with runner.isolated_filesystem():
-        overlay_path = Path("demo-overlay.png")
-        result = runner.invoke(
-            app,
-            [
-                "analyze",
-                "dog_closeup.jpg",
-                "--demo",
-                "--save-overlay",
-                str(overlay_path),
-            ],
-        )
-
-        assert result.exit_code == 0
-        assert overlay_path.exists()
-        assert "Overlay saved to" in result.output
+    monkeypatch.setattr("oci_vision.core.client.VisionClient.analyze", billed)
+    Path("folder").mkdir()
+    Path("a.jpg").touch()
+    assert message in run("analyze", *args, code=1)
 
 
-def test_cli_compare_json_output():
-    result = runner.invoke(
-        app,
-        ["compare", "dog_closeup.jpg", "sign_board.png", "--demo", "--output-format", "json"],
+def test_unreadable_eval_files_are_explained():
+    Path("bad.json").write_bytes(b"\xff\xfe")
+    assert "Cannot read bad.json" in run("eval", "detection", "bad.json", "bad.json", code=1)
+    Path("list.json").write_text("[]")
+    assert "not a detection result" in run("eval", "detection", "list.json", "list.json", code=1)
+    assert "above 0" in run("eval", "--demo", "--iou-threshold", "0", code=1)
+    run("eval", "--demo", "-f", "html", "--html-out", "new/folder/e.html")
+    assert Path("new/folder/e.html").exists()
+
+
+def test_the_result_cap_is_noted_without_touching_json():
+    result = runner.invoke(app, ["detect", "street_dogs.jpg", "--demo", "--max-results", "3", "-f", "json"])
+    assert len(json.loads(result.stdout)["detection"]["objects"]) == 3
+    assert "Stopped at 3 objects" in result.stderr
+
+
+def test_document_type_reaches_the_cockpit(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        "oci_vision.tui.app.capture_cockpit_screenshot", lambda config, path: seen.append(config) or path
+    )
+    run("cockpit", "--demo", "--document-type", "receipt", "--screenshot", "c.svg")
+    assert seen[0].document_type == "RECEIPT"
+    assert "Unknown document type" in run(
+        "document", "invoice_1001.jpg", "--demo", "--document-type", "grocery", code=2
     )
 
-    assert result.exit_code == 0
-    data = json.loads(result.output)
-    assert "classification" in data["left_only_features"]
-    assert "text" in data["right_only_features"]
+
+def test_live_mode_without_credentials_says_what_to_do():
+    # conftest points every test at a config file that does not exist.
+    Image.new("RGB", (8, 8)).save("a.jpg")
+    assert "add --demo" in run("classify", "a.jpg", code=1)
+    assert "OCI credentials are not usable" in run("config", code=1)
 
 
-def test_cli_batch_json_output():
-    result = runner.invoke(
-        app,
-        ["batch", "dog_closeup.jpg", "sign_board.png", "--demo", "--output-format", "json"],
-    )
-
-    assert result.exit_code == 0
-    data = json.loads(result.output)
-    assert data["report_count"] == 2
-    assert data["feature_coverage"]["classification"] >= 1
+def test_web_binds_to_this_machine_by_default(monkeypatch):
+    seen = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, **options: seen.update(options))
+    run("web", "--demo")
+    assert (seen["host"], seen["port"]) == ("127.0.0.1", 8000)
+    assert "no login" in run("web", "--host", "0.0.0.0")
 
 
-def test_cli_showcase_json_output():
-    with runner.isolated_filesystem():
-        result = runner.invoke(
-            app,
-            ["showcase", "--demo", "--output-format", "json", "--output-dir", "bundle"],
-        )
-
-        assert result.exit_code == 0
-        data = json.loads(result.output)
-        assert data["asset_count"] >= 4
-        assert data["workflows"]["receipt"]["fields"]["Invoice Number"] == "INV-1001"
-        assert data["comparisons"]
-        assert Path("bundle/showcase_summary.json").exists()
-        assert Path("bundle/batch_summary.json").exists()
-        assert Path("bundle/workflow_summaries.json").exists()
-        assert Path("bundle/comparisons.json").exists()
-        assert Path("bundle/index.html").exists()
-
-
-def test_cli_showcase_html_output_creates_bundle():
-    with runner.isolated_filesystem():
-        result = runner.invoke(
-            app,
-            ["showcase", "--demo", "--output-format", "html", "--output-dir", "bundle"],
-        )
-
-        assert result.exit_code == 0
-        assert Path("bundle/index.html").exists()
-        assert Path("bundle/showcase_summary.json").exists()
-        assert Path("bundle/batch_summary.json").exists()
-        assert Path("bundle/workflow_summaries.json").exists()
-        assert Path("bundle/comparisons.json").exists()
-        assert Path("bundle/overlays/dog_closeup.png").exists()
-        assert "Showcase bundle saved to" in result.output
-
-
-def test_cli_analyze_reports_missing_demo_asset_cleanly():
-    result = runner.invoke(app, ["analyze", "missing-demo.png", "--demo"])
-
-    assert result.exit_code == 1
-    assert "Demo asset not found" in result.output
-
-
-def test_cli_analyze_timeout_returns_user_error(monkeypatch):
-    def explode(self, *args, **kwargs):
-        raise TimeoutError("network stalled")
-
-    monkeypatch.setattr("oci_vision.core.client.VisionClient.analyze", explode)
-    result = runner.invoke(app, ["analyze", "dog_closeup.jpg", "--demo"])
-
-    assert result.exit_code == 1
-    assert "timed out" in result.output.lower()
-    assert "network stalled" in result.output
-
-
-def test_cli_web_defaults_to_localhost(monkeypatch):
-    captured = {}
-
-    def fake_run(app_obj, *, host, port, reload):
-        captured.update(host=host, port=port, reload=reload)
-
-    monkeypatch.setattr("uvicorn.run", fake_run)
-    result = runner.invoke(app, ["web", "--demo"])
-
-    assert result.exit_code == 0
-    assert captured["host"] == "127.0.0.1"
-    assert captured["port"] == 8000
-    assert captured["reload"] is False
-
-
-def test_cli_gallery():
-    result = runner.invoke(app, ["gallery"])
-    assert result.exit_code == 0
-    assert "dog_closeup" in result.output
-
-
-def test_cli_search_runs_without_oracle_enabled(monkeypatch):
+def test_search_without_oracle_is_empty_json(monkeypatch):
     monkeypatch.delenv("OCI_VISION_ENABLE_ORACLE", raising=False)
     result = runner.invoke(app, ["search-runs", "invoice"])
-    assert result.exit_code == 0
-    assert "[]" in result.output
+    assert json.loads(result.stdout) == []
 
 
-def test_cli_config_demo():
-    result = runner.invoke(app, ["config", "--demo"])
-    assert result.exit_code == 0
+def test_every_demo_command_in_the_readme_works():
+    """The README is the first thing people paste from, so its commands run as written."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"```(?:bash|console)\n(.*?)```", readme, re.S)
+    commands = [
+        shlex.split(line.removeprefix("$ "), comments=True)[1:]
+        for block in blocks
+        for line in block.replace("\\\n", " ").splitlines()
+        if line.removeprefix("$ ").startswith("oci-vision ") and "--demo" in line
+    ]
+    interactive = {"web", "cockpit"}
+    assert {command[0] for command in commands} >= {"analyze", "eval", "compare", "web", "showcase"}
+    for command in commands:
+        if command[0] not in interactive:
+            run(*command)

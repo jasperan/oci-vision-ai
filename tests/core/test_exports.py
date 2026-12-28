@@ -1,124 +1,103 @@
 from __future__ import annotations
 
-from pathlib import Path
+import base64
+import io
+import json
+import re
+import shlex
 
+import pytest
 from PIL import Image
 
+from oci_vision import VisionClient
 from oci_vision.core.exports import (
-    build_html_report,
     resolve_source_image_path,
     save_overlay_image,
     write_html_report,
     write_json_report,
 )
-from oci_vision.core.models import (
-    AnalysisReport,
-    BoundingPolygon,
-    ClassificationLabel,
-    ClassificationResult,
-    DetectedObject,
-    DetectionResult,
-    Vertex,
-)
+from oci_vision.core.models import AnalysisReport, ClassificationLabel, ClassificationResult
+from oci_vision.core.terminal_image import draw_preview
+from oci_vision.viewer import build_view
 
 
-def _make_box() -> BoundingPolygon:
-    return BoundingPolygon(
-        normalized_vertices=[
-            Vertex(x=0.1, y=0.1),
-            Vertex(x=0.6, y=0.1),
-            Vertex(x=0.6, y=0.6),
-            Vertex(x=0.1, y=0.6),
-        ]
-    )
-
-
-def _make_report(image_path: str = "sample.png") -> AnalysisReport:
+def _report(image_path: str, label: str = "Dog") -> AnalysisReport:
     return AnalysisReport(
         image_path=image_path,
         classification=ClassificationResult(
-            model_version="demo",
-            labels=[ClassificationLabel(name="Dog", confidence=0.98)],
+            model_version="1", labels=[ClassificationLabel(name=label, confidence=0.98)]
         ),
-        detection=DetectionResult(
-            model_version="demo",
-            objects=[
-                DetectedObject(
-                    name="Dog",
-                    confidence=0.98,
-                    bounding_polygon=_make_box(),
-                )
-            ],
-        ),
-        elapsed_seconds=0.123,
     )
 
 
-def test_build_html_report_contains_key_sections():
-    report = _make_report()
-
-    html = build_html_report(report)
-
-    assert "OCI Vision AI Report" in html
-    assert "Insights" in html
-    assert "Classification" in html
-    assert "Object Detection" in html
-    assert "Dog" in html
+def _page_data(html: str) -> dict:
+    return json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', html, re.S)[1])
 
 
-def test_write_html_report_creates_file(tmp_path: Path):
-    report = _make_report()
-    output = tmp_path / "report.html"
+def test_html_report_is_one_file_with_nothing_to_fetch(tmp_path):
+    report = VisionClient(demo=True).analyze("invoice_1001.jpg")
+    html = write_html_report(report, tmp_path / "deep" / "report.html", demo=True).read_text(encoding="utf-8")
 
-    written = write_html_report(report, output)
-
-    assert written == output
-    assert output.exists()
-    assert "OCI Vision AI Report" in output.read_text()
-
-
-def test_write_json_report_creates_file(tmp_path: Path):
-    report = _make_report()
-    output = tmp_path / "report.json"
-
-    written = write_json_report(report, output)
-
-    assert written == output
-    assert output.exists()
-    payload = output.read_text()
-    assert '"classification"' in payload
-    assert '"insights"' in payload
+    assert not re.findall(r'(?:src|href)="(?!data:|#)[^"]*"', html.split('id="data"')[0])
+    assert not re.findall(r"url\((?!data:)[^)]*\)", html)
+    data = _page_data(html)
+    assert data["src"].startswith("data:image/jpeg;base64,")
+    assert data["provenance"]["kind"] == "stand-in"
 
 
-def test_save_overlay_image_creates_png(tmp_path: Path):
-    image_path = tmp_path / "sample.png"
-    Image.new("RGB", (200, 200), color=(128, 128, 128)).save(image_path)
-    output = tmp_path / "overlay.png"
+def test_html_report_cannot_be_broken_out_of(tmp_path):
+    Image.new("RGB", (20, 20)).save(tmp_path / "a.png")
+    hostile = "</script><script>alert(1)</script><!--"
+    html = write_html_report(_report(str(tmp_path / "a.png"), hostile), tmp_path / "r.html").read_text(
+        encoding="utf-8"
+    )
 
-    saved = save_overlay_image(_make_report(str(image_path)), image_path, output)
-
-    assert saved == output
-    assert output.exists()
-    rendered = Image.open(output)
-    try:
-        assert rendered.size == (200, 200)
-    finally:
-        rendered.close()
+    assert "<script>alert" not in html
+    assert _page_data(html)["labels"][0][0] == hostile
 
 
-def test_resolve_source_image_path_supports_gallery_fixture():
-    resolved = resolve_source_image_path("dog_closeup.jpg")
+def test_json_report_keeps_text_readable(tmp_path):
+    report = VisionClient(demo=True).analyze("departures_board.jpg")
+    text = write_json_report(report, tmp_path / "r.json").read_text(encoding="utf-8")
 
-    assert resolved.exists()
-    assert resolved.name == "dog_closeup.jpg"
+    assert "Zürich HB" in text
+    assert json.loads(text)["insights"] == ["42 text lines"]
 
 
-def test_save_overlay_image_raises_for_missing_image(tmp_path: Path):
-    report = _make_report("missing.png")
+def test_overlay_is_saved_at_the_source_size(tmp_path):
+    source = tmp_path / "sample.png"
+    Image.new("RGB", (200, 120)).save(source)
+    with Image.open(save_overlay_image(_report(str(source)), source, tmp_path / "overlay.png")) as rendered:
+        assert rendered.size == (200, 120)
 
-    try:
-        save_overlay_image(report, "missing.png", tmp_path / "overlay.png")
-    except FileNotFoundError as exc:
-        assert "missing.png" in str(exc)
-    else:
-        raise AssertionError("Expected FileNotFoundError for missing image")
+
+def test_rotated_photos_are_drawn_upright_everywhere(tmp_path):
+    source = tmp_path / "phone.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    Image.new("RGB", (200, 100)).save(source, exif=exif)
+    report = _report(str(source))
+
+    with Image.open(save_overlay_image(report, source, tmp_path / "overlay.png")) as overlay:
+        assert overlay.size == (100, 200)
+    data = _page_data(write_html_report(report, tmp_path / "r.html").read_text(encoding="utf-8"))
+    assert Image.open(io.BytesIO(base64.b64decode(data["src"].partition(",")[2]))).size == (100, 200)
+    lines = draw_preview(source, None, 40, 20)
+    assert (sum(len(segment.text) for segment in lines[0]), len(lines)) == (20, 20)
+
+
+def test_only_a_bare_name_finds_a_bundled_image():
+    assert resolve_source_image_path("street_dogs.jpg").is_file()
+    for other in ("oci://bucket/street_dogs.jpg", "missing/street_dogs.jpg"):
+        with pytest.raises(FileNotFoundError):
+            resolve_source_image_path(other)
+
+
+def test_the_command_to_copy_is_safe_to_paste():
+    name = "holiday photo; touch pwned.jpg"
+    assert shlex.split(build_view(_report(name))["command"]) == ["oci-vision", "analyze", name]
+
+
+def test_overlay_without_local_pixels_says_so(tmp_path):
+    with pytest.raises(FileNotFoundError, match="No local copy of oci://bucket/a.png"):
+        save_overlay_image(_report("oci://bucket/a.png"), "oci://bucket/a.png", tmp_path / "overlay.png")
