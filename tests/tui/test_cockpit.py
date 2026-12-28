@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pytest
+from click import unstyle
 from textual.widgets import Input, OptionList, Select, SelectionList, Static
 from typer.testing import CliRunner
 
@@ -129,4 +130,4 @@ def test_screenshots_repeat_exactly(tmp_path):
 def test_bad_options_are_explained(args, message, code):
     result = CliRunner().invoke(cli, ["cockpit", "--demo", *args])
     assert result.exit_code == code
-    assert message in result.output
+    assert message in unstyle(result.output)

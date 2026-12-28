@@ -25,7 +25,13 @@ except ModuleNotFoundError:  # pragma: no cover - Python <3.11
 # now lists 2.20.0 as its fix version, and the base dependency set resolves past it, so the entry
 # had become inert: a finding that carries fix versions is classified as actionable below, with
 # or without an allowlist match.
-ALLOWLIST: dict[str, dict[str, str]] = {}
+ALLOWLIST: dict[str, dict[str, str]] = {
+    "CVE-2026-137940": {
+        "package": "pillow",
+        "reason": "No fixed release yet (13.0.0 is affected). The crash needs an integer division or "
+        "modulo through PIL.ImageMath, which this project never uses.",
+    },
+}
 
 
 def load_base_dependencies(pyproject_path: Path) -> list[str]:

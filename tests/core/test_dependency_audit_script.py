@@ -19,7 +19,7 @@ def test_load_base_dependencies_reads_runtime_requirements():
 
 
 def test_partition_findings_moves_allowlisted_unresolved_issue(monkeypatch):
-    """The allowlist mechanism still works; the allowlist itself is currently empty."""
+    """An allowlisted advisory without a fix is reported, but does not fail the audit."""
     monkeypatch.setitem(
         MODULE.ALLOWLIST,
         "CVE-2099-0001",

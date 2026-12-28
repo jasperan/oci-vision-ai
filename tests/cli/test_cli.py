@@ -6,6 +6,7 @@ import shlex
 from pathlib import Path
 
 import pytest
+from click import unstyle
 from PIL import Image
 from typer.testing import CliRunner
 
@@ -23,7 +24,7 @@ def in_tmp(tmp_path, monkeypatch):
 def run(*args: str, code: int = 0) -> str:
     result = runner.invoke(app, list(args))
     assert result.exit_code == code, result.output
-    return result.output
+    return unstyle(result.output)  # Typer adds colour on GitHub Actions, even without a terminal.
 
 
 @pytest.mark.parametrize(
