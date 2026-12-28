@@ -1,327 +1,184 @@
-<p align="center">
-  <img src="docs/slides/slide-01.png" alt="OCI Vision AI" width="600"/>
-</p>
+# OCI Vision inspector
 
-<h1 align="center">OCI Vision AI</h1>
+See every result [OCI Vision](https://docs.oracle.com/en-us/iaas/Content/vision/using/home.htm) returns on your image, with its confidence, and score it against your own labels.
 
-<p align="center"><strong>Classify images. Detect objects. Extract text. Find faces. Parse documents. All from one unified client.</strong></p>
+You will want to. Here it is 95.5% sure that a dog is a bull:
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.8+-blue?style=for-the-badge&logo=python&logoColor=white" alt="Python"/>
-  <img src="https://img.shields.io/badge/OCI-Vision_API-red?style=for-the-badge&logo=oracle&logoColor=white" alt="OCI"/>
-  <img src="https://img.shields.io/badge/FastAPI-Dashboard-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI"/>
-  <img src="https://img.shields.io/badge/Pydantic-v2-e92063?style=for-the-badge&logo=pydantic&logoColor=white" alt="Pydantic"/>
-  <img src="https://img.shields.io/badge/License-GPL--3.0-green?style=for-the-badge" alt="License"/>
-</p>
+<a href="https://jasperan.github.io/oci-vision-ai/"><img src="docs/images/studio.webp" width="100%" alt="The studio showing a street photo with a box around each detected dog. The view switches from the raw response to a comparison with hand labels, then the confidence threshold is dragged up until the wrong labels disappear along with most of the right ones."></a>
 
-<p align="center">
-  <a href="https://github.com/jasperan/oci-vision-ai/actions/workflows/build-install-smoke.yml"><img src="https://github.com/jasperan/oci-vision-ai/actions/workflows/build-install-smoke.yml/badge.svg" alt="build-install-smoke"/></a>
-  <a href="https://github.com/jasperan/oci-vision-ai/actions/workflows/dependency-audit.yml"><img src="https://github.com/jasperan/oci-vision-ai/actions/workflows/dependency-audit.yml/badge.svg" alt="dependency-audit"/></a>
-</p>
+It works from a browser, a terminal or Python, and covers labels, objects, text, faces and documents.
 
----
-
-The definitive Oracle Cloud Infrastructure Vision AI showcase. Analyse images with six OCI Vision features through a polished CLI, an interactive web dashboard, or hands-on Jupyter notebooks. **Demo mode runs without OCI credentials** and stays offline-friendly across every surface.
-
-Every chapter ships runnable commands, interactive notebooks, and a live web dashboard.
-
-## Architecture at a Glance
-
-<table>
-  <tr>
-    <td align="center"><strong>Title</strong><br><img src="docs/slides/slide-01.png" alt="Title" width="400"/></td>
-    <td align="center"><strong>Architecture</strong><br><img src="docs/slides/slide-03.png" alt="Architecture" width="400"/></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Features</strong><br><img src="docs/slides/slide-04.png" alt="Features" width="400"/></td>
-    <td align="center"><strong>Tech Stack</strong><br><img src="docs/slides/slide-05.png" alt="Tech Stack" width="400"/></td>
-  </tr>
-  <tr>
-    <td align="center"><strong>Overview</strong><br><img src="docs/slides/slide-02.png" alt="Overview" width="400"/></td>
-    <td align="center"><strong>Getting Started</strong><br><img src="docs/slides/slide-06.png" alt="Getting Started" width="400"/></td>
-  </tr>
-</table>
-
-<p align="center">
-  <a href="docs/slides/presentation.html">View the full interactive presentation &rarr;</a>
-  &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="interactive/">Explore the Interactive Textbook &rarr;</a>
-</p>
-
-## Vision Capabilities
-
-| # | Feature | Description |
-|---|---------|-------------|
-| 1 | **Image Classification** | Label images with confidence scores |
-| 2 | **Object Detection** | Locate objects with bounding polygons |
-| 3 | **Text / OCR** | Extract printed and handwritten text |
-| 4 | **Face Detection** | Find faces and facial landmarks |
-| 5 | **Document AI** | Extract fields and tables from invoices, receipts, and forms |
-| 6 | **Custom Models** | Bring your own OCI Vision model |
-
-### Interactive Explorer
-
-The `interactive/` directory contains a **learn-by-play** interactive textbook built with Next.js, React 19, and Tailwind CSS. It features 8 hands-on widgets across all 8 sections -- drag confidence thresholds, hover bounding boxes, step through OCR pipelines, toggle face landmarks, explore Document AI extraction, calculate IoU metrics, toggle demo/live architecture, and animate workflow packs.
+**[Open the studio in your browser](https://jasperan.github.io/oci-vision-ai/)**, or run it yourself. Demo mode replays saved responses, so you do not need an Oracle Cloud account.
 
 ```bash
-cd interactive && npm ci && npm run dev
-```
-
-For a production-style verification run:
-
-```bash
-cd interactive && npm ci && npm run build && npm run lint && npm run verify:export
-```
-
-See [`interactive/README.md`](interactive/README.md) for the focused explorer workflow.
-
-## Quick Start
-
-> ```bash
-> curl -fsSL https://raw.githubusercontent.com/jasperan/oci-vision-ai/main/install.sh | bash
-> ```
-
-<details>
-<summary>Advanced: manual setup</summary>
-
-```bash
-git clone https://github.com/jasperan/oci-vision-ai.git
-cd oci-vision-ai
+git clone https://github.com/jasperan/oci-vision-ai && cd oci-vision-ai
 pip install -e .
-```
-
-</details>
-
-### Run in demo mode (no OCI credentials needed)
-
-```bash
-oci-vision analyze dog_closeup.jpg --demo
-oci-vision compare dog_closeup.jpg sign_board.png --demo --output-format json
-oci-vision batch dog_closeup.jpg sign_board.png invoice_demo.png --demo --output-format json
-oci-vision showcase --demo --output-dir showcase
-oci-vision cockpit --demo
 oci-vision web --demo
 ```
 
-### Generate a portable demo bundle
+## What it is good for
 
-If you want one command that proves the shipped demo assets and workflows are healthy, generate a showcase bundle:
+### Measure a response, not just look at it
 
-```bash
-oci-vision showcase --demo --output-dir showcase
+OCI Vision returned 11 boxes for the photo above. We labelled 17 objects in it by hand. Trees were not among them, so the box around the tree is not scored; of the other 10, 8 are right and 2 are wrong. Nine labelled objects have no correct box, including the dog that was called a bull.
+
+```console
+$ oci-vision eval --demo
+
+Detection against ground truth  IoU ≥ 0.5
+  Class  Labelled  Predicted  Correct  Precision  Recall    AP
+  Bear          0          1        0       0.0%     n/a   n/a
+  Bull          0          1        0       0.0%     n/a   n/a
+  Car           2          2        2     100.0%  100.0%  1.00
+  Dog          14          5        5     100.0%   35.7%  0.36
+  Van           1          1        1     100.0%  100.0%  1.00
+  All          17         10        8      80.0%   47.1%
+
+Right box, wrong label  2
+  Dog called Bull at 95.5% confidence
+  Dog called Bear at 90.8% confidence
 ```
 
-That directory will contain per-image JSON/HTML reports, overlay images, workflow summaries, a batch summary, and an `index.html` entry point.
+Raising the threshold past 95.5% removes both mistakes and leaves 3 of the 17 objects. Lowering it finds nothing more: the other eight dogs were never returned.
 
-### Install options
+To score your own image, save the result with `oci-vision analyze photo.jpg -f json -o result.json`, and list what is really there in a second file:
 
-- `pip install -e .` -- demo CLI, cockpit, and web dashboard
-- `pip install -e ".[live]"` -- add OCI SDK for live mode
-- `pip install -e ".[notebooks]"` -- add notebook tooling
-- `pip install -e ".[all]"` -- everything
-
-## Full README Walkthrough
-
-To exercise the project the way a hands-on reader would -- install it, run the CLI, capture the TUI, hit the web API, and build the interactive app -- use:
-
-```bash
-bash scripts/readme_walkthrough.sh
+```json
+{
+  "evaluated_classes": ["Dog", "Car", "Van"],
+  "objects": [
+    {
+      "name": "Dog",
+      "bounding_polygon": {
+        "normalized_vertices": [{"x": 0.1, "y": 0.2}, {"x": 0.4, "y": 0.2}, {"x": 0.4, "y": 0.9}, {"x": 0.1, "y": 0.9}]
+      }
+    }
+  ]
+}
 ```
 
-The script also checks that `.omx/` state and common agent scratch markdown files are not tracked by git.
+Then run `oci-vision eval detection result.json truth.json`. Coordinates are fractions of the width and height. Predictions outside `evaluated_classes` are ignored; leave the list out to score them all.
 
-## Delivery Surfaces
+### Check that an invoice adds up
 
-| Surface | Command | What You Get |
-|---------|---------|-------------|
-| **CLI** | `oci-vision analyze img.jpg --demo` | Rich-formatted terminal output, JSON/HTML reports |
-| **TUI Cockpit** | `oci-vision cockpit --demo` | Gallery browsing, feature toggles, workflow launchers |
-| **Go TUI** | `go run ./gotui/cmd/oci-vision-tui` | Bubble Tea front-end: ranked confidence bars, detection tables, scrollable reports |
-| **Web Dashboard** | `oci-vision web --demo` | FastAPI + drag-and-drop upload, toggleable overlays |
-| **Notebooks** | `jupyter notebook notebooks/` | 7 guided walkthroughs with inline visualisations |
+`oci-vision document` reads fields and tables, then redoes the arithmetic. In this invoice the quantity went from 2 to 3 and nobody updated the totals. The check allows for discounts, shipping, several taxes and tax-inclusive prices, and stays silent when it cannot account for every amount.
 
-## Notebooks
+<img src="docs/images/studio-invoice.webp" width="100%" alt="An invoice with its fields and table cells outlined. The subtotal is marked in red, and the panel says the line items come to 1,314.00 where the page says 974.00.">
 
-| # | Notebook | Description |
-|---|----------|-------------|
-| 01 | `01_quickstart.ipynb` | End-to-end walkthrough -- classify, detect, OCR in one notebook |
-| 02 | `02_classification.ipynb` | Image classification with threshold tuning |
-| 03 | `03_object_detection.ipynb` | Object detection, bounding boxes, and overlay rendering |
-| 04 | `04_ocr.ipynb` | Text extraction from photos and scanned documents |
-| 05 | `05_face_detection.ipynb` | Face detection with landmark visualisation |
-| 06 | `06_document_ai.ipynb` | Document AI -- field and table extraction |
-| 07 | `07_custom_models.ipynb` | Bring-your-own-model workflow on OCI Vision |
+### See what changed between two images
 
-All notebooks run in demo mode by default -- no OCI credentials needed.
+`oci-vision compare` lists the differences by name, and the studio points at them.
 
-## Textual Demo Cockpit
+<img src="docs/images/studio-compare.webp" width="100%" alt="Two versions of an invoice side by side. The changed quantity, amount and issue date are outlined on both, and listed in a table underneath.">
 
-The cockpit is a polished terminal control room for the project. It gives you gallery browsing, feature toggles, workflow launchers, run history, lightweight compare mode, and export actions in one screen.
+### Stay in the terminal
+
+`oci-vision cockpit` is the same inspector in a terminal, with the image drawn in block characters.
+
+<img src="docs/images/cockpit.webp" width="100%" alt="The terminal cockpit: a list of images on the left, the street photo with coloured boxes in the middle, and labels and objects on the right.">
+
+## Use it on your own images
+
+Install the OCI SDK, set up credentials once, and leave out `--demo`:
 
 ```bash
-oci-vision cockpit --demo
+pip install -e ".[live]"
+oci setup config            # from the OCI CLI; writes ~/.oci/config
+oci-vision config           # checks it
+oci-vision analyze photo.jpg
 ```
 
-**Overview**
+Your group needs a policy for each service you use, in the tenancy's root compartment:
 
-![OCI Vision AI cockpit overview](https://raw.githubusercontent.com/jasperan/oci-vision-ai/main/docs/images/tui-cockpit-overview.png)
+```text
+allow group <name> to use ai-service-vision-family in tenancy
+allow group <name> to use ai-service-document-family in tenancy
+```
 
-**Workflow panel**
+Images can also come from Object Storage as `oci://bucket/object` or `oci://bucket@namespace/object`. The usual variables work: `OCI_CLI_PROFILE`, `OCI_CLI_CONFIG_FILE`, and `OCI_VISION_COMPARTMENT_ID` if you do not want to use the tenancy root.
 
-![OCI Vision AI cockpit workflow view](https://raw.githubusercontent.com/jasperan/oci-vision-ai/main/docs/images/tui-cockpit-workflow.png)
+Oracle bills each feature you request. Classification, detection, text and faces go out in one request, documents in a second. `--document-type receipt` (or `passport`, `payslip` and so on) tells Document Understanding which keys to look for; the default is `invoice`. The web studio sends nothing until you choose an image.
 
-## Go TUI (Bubble Tea)
+## Commands
 
-An **additional** way to run the same engine: a Go terminal front-end built on
-[Bubble Tea v2](https://charm.land) (`charm.land/bubbletea/v2`, `lipgloss/v2`,
-`bubbles/v2`, `huh/v2`).
+| Command | What it does |
+| --- | --- |
+| `analyze IMAGE` | Every feature, or `--features detection,text` |
+| `classify` `detect` `ocr` `faces` `document` | One feature |
+| `compare LEFT RIGHT` | Changed fields, cells and object counts |
+| `batch IMAGE...` | Totals over several images |
+| `workflow receipt\|shelf\|inspection\|archive-search` | One answer: does it add up, what is there, which document says this |
+| `eval [KIND] [PREDICTIONS TRUTH]` | Precision, recall, F1, AP, and which labels were confused |
+| `web` `cockpit` | The inspector, in a browser or a terminal |
+| `showcase --output-dir DIR` | A static copy of the studio that any web host can serve |
+| `record-demo IMAGE --feature F` | Save a real response so `--demo` can replay it |
 
-It never reimplements analysis. Every number it shows comes from shelling out to the
-installed `oci-vision` CLI (`--output-format json` for the feature commands, and the
-workflow command's own JSON), so a Go user and a Python user get identical results.
+Results print as text. Add `--output-format json` for the data, or `html` for a report: one file that holds the image and the full inspector, and opens without a network.
 
 ```bash
-cd gotui && go build ./cmd/oci-vision-tui
-
-./oci-vision-tui                              # menu-driven, demo mode by default
-./oci-vision-tui -image dog_closeup.jpg       # analyse one image
-./oci-vision-tui -feature text -image sign_board.png
-./oci-vision-tui -compare-left dog_closeup.jpg -compare-right sign_board.png
-./oci-vision-tui -workflow receipt -image invoice_demo.png
-./oci-vision-tui -showcase
-./oci-vision-tui -image dog_closeup.jpg -json # the CLI's JSON, untouched, for scripts
+oci-vision analyze street_dogs.jpg --demo --output-format html --output dogs.html
+oci-vision analyze street_dogs.jpg --demo --save-overlay dogs.png
+oci-vision compare invoice_1001.jpg invoice_1001_revised.jpg --demo
+oci-vision workflow archive-search invoice_1001.jpg,invoice_1001_revised.jpg --query "02 Apr" --demo
+oci-vision showcase --demo --output-dir site
 ```
 
-Demo mode is the default, so the UI never requires OCI credentials; `-live` opts out.
-With no terminal on stdin it never prompts — it takes flags only.
-
-Two paths, one renderer:
-
-- a terminal gets a menu (analyze, compare, workflow, showcase, gallery, config) and a
-  scrollable report — ranked confidence bars, a detection table, OCR lines, face
-  landmarks, and document fields/tables;
-- a pipe, `-json`, `-plain` or `ACCESSIBLE=1` gets unstyled text (or the raw JSON),
-  rendered from the same decoded payloads so the two cannot drift apart.
-
-Run its checks with `cd gotui && gofmt -l . && go build ./... && go test ./...`.
-
-## Demo Mode
-
-Demo mode serves fixture-backed cached responses that match the OCI Vision response shapes. Fixtures can be recorded into the gallery with `oci-vision record-demo`. Enabled with a single `--demo` flag.
-
-**Bundled fixtures:** `dog_closeup.jpg`, `sign_board.png`, `portrait_demo.png`, `invoice_demo.png`
+## Python
 
 ```python
 from oci_vision import VisionClient
 
-client = VisionClient(demo=True)
-report = client.analyze("dog_closeup.jpg")
-print(report.available_features)  # ['classification', 'detection', ...]
+client = VisionClient(demo=True)  # VisionClient() calls OCI
+report = client.analyze("street_dogs.jpg", features=["detection"], threshold=0.9)
+
+for obj in report.detection.objects:
+    print(obj.name, f"{obj.confidence:.1%}", obj.bounding_polygon.position)
 ```
 
-## Python API
+Results are Pydantic models, the same ones in demo and live mode. `client.raw(image)` returns OCI's response untouched. Metrics are in `oci_vision.eval`, drawing in `oci_vision.core.renderer`.
 
-```python
-from oci_vision import VisionClient, AnalysisReport
+## What is real in the demo
 
-client = VisionClient(demo=True)
+Only the street photo is a recorded OCI Vision response. The other four images are stand-ins in the same format, and every screen says so.
 
-# Full analysis
-report: AnalysisReport = client.analyze("dog_closeup.jpg")
+| Image | Results come from |
+| --- | --- |
+| `street_dogs.jpg` | OCI Vision, classification 1.5.97 and detection 1.3.557. We drew the 17 labels by hand, for objects at least 40 px on their shorter side. |
+| `departures_board.jpg` | A rendered layout. Text and polygons are exact; confidences come from RapidOCR. |
+| `apollo11_crew.jpg` | OpenCV YuNet, on a public domain NASA photo |
+| `invoice_1001.jpg`, `invoice_1001_revised.jpg` | A rendered layout. Text and polygons are exact; confidences come from RapidOCR. |
 
-# Individual features
-classification = client.classify("dog_closeup.jpg")
-detection      = client.detect_objects("dog_closeup.jpg")
-text           = client.detect_text("sign_board.png")
-faces          = client.detect_faces("portrait_demo.png")
-document       = client.analyze_document("invoice_demo.png")
+One photo is an example, not a benchmark. It tells you to measure the model on your own images, and nothing about how it does in general. [`scripts/build_gallery_fixtures.py`](scripts/build_gallery_fixtures.py) rebuilds the stand-ins, and `oci-vision record-demo` replaces them with real responses.
 
-# Selective features
-report = client.analyze("dog_closeup.jpg", features=["classification", "detection"])
-```
+## Limits
 
-## Evaluation Lab
+- OCI Vision takes JPEG and PNG up to 5 MB. Document Understanding takes JPEG, PNG, PDF and TIFF up to 8 MB and five pages. Local files are checked for size and format before anything is sent; page counts and Object Storage files are not.
+- A response holds at most 130 labels and 130 objects unless you raise `--max-results`. The tool says so when it hits the limit.
+- The web studio has no login. It listens on your machine only and refuses requests that other websites make through your browser. If you change `--host`, put it behind something, and name the host with `--allow-host`.
+- The studio takes images. Send PDFs through the command line; fields and tables are read from every page, but nothing is drawn.
+- Metrics cover axis-aligned boxes. Rotated polygons are scored by the box around them.
+- The live path in this version has been tested against stand-ins for the SDK, not yet against the real services.
+- The arithmetic check needs a table with an amount column and a labelled total. It says nothing when it cannot check.
 
-The project ships with standard ML metrics:
+## Also here
 
-- **Detection:** IoU (Intersection over Union), precision/recall/F1, threshold sweep
-- **OCR:** Normalized edit distance, text similarity, line accuracy
-- **Document AI:** Field and table diffing
+- [`interactive/`](interactive/): an explainer you can play with, [online here](https://jasperan.github.io/oci-vision-ai/learn/)
+- [`notebooks/`](notebooks/): worked examples that run without an account
+- [`docs/slides/`](docs/slides/index.html): a ten-minute talk, [online here](https://jasperan.github.io/oci-vision-ai/docs/slides/)
+- [`gotui/`](gotui/): a second terminal interface, written in Go, on top of the command line
+- [`docs/oracle.md`](docs/oracle.md): keeping runs in Oracle Database 26ai and searching them
+
+## Development
 
 ```bash
-oci-vision eval detection pred.json truth.json --output-format json
+uv sync --extra dev
+uv run pytest          # no network, no credentials
+uv run ruff check .
+scripts/smoke_test.sh  # builds the wheel and uses it in a clean environment
 ```
 
-## Workflow Packs
-
-Four production-ready workflow packs that chain multiple vision features:
-
-| Workflow | Features Used | CLI Command |
-|----------|--------------|-------------|
-| **Receipt Intake** | Document AI | `oci-vision workflow receipt invoice.png --demo` |
-| **Shelf Audit** | Object Detection | `oci-vision workflow shelf dog_closeup.jpg --demo` |
-| **Inspection** | Classification + Detection + OCR | `oci-vision workflow inspection img.jpg --demo` |
-| **Archive Search** | OCR + Document AI | `oci-vision workflow archive-search "keyword"` |
-
-## Oracle Database 26ai Free
-
-Optional Oracle-backed run storage and semantic search:
-
-```bash
-pip install -e ".[oracle]"
-docker compose -f docker-compose.oracle.yml up -d
-export OCI_VISION_ENABLE_ORACLE=1
-oci-vision analyze invoice_demo.png --demo
-oci-vision search-runs "INV-1001"
-```
-
-Oracle port: **1524** (not standard 1521).
-
-## CI and Security
-
-- [`build-install-smoke`](https://github.com/jasperan/oci-vision-ai/actions/workflows/build-install-smoke.yml) -- package build, install flow, demo CLI paths, compare/batch commands, cockpit screenshot, web assets
-- [`dependency-audit`](https://github.com/jasperan/oci-vision-ai/actions/workflows/dependency-audit.yml) -- audits the base install path and uploads a markdown report artifact
-
-## Project Structure
-
-```
-src/oci_vision/
-    core/
-        client.py          # VisionClient -- unified demo/live API
-        demo.py            # DemoClient -- offline cached responses
-        models.py          # Pydantic v2 response models
-        insights.py        # Summaries, compare logic, batch aggregation
-        renderer.py        # Overlay image rendering (PIL)
-    cli/
-        app.py             # Typer CLI application
-        formatters.py      # Rich console output formatters
-    tui/
-        app.py             # Textual demo cockpit
-    eval/
-        detection.py       # IoU / precision / recall
-        text.py            # OCR similarity
-        document.py        # Document field/table diffing
-    gallery/
-        manifest.json      # Curated demo image metadata
-        images/            # Sample images
-        responses/         # Cached OCI Vision API responses
-    oracle/                # Optional Oracle 26ai integration
-    web/
-        app.py             # FastAPI web dashboard
-    workflows/             # Receipt, shelf audit, inspection, archive search
-notebooks/                 # 7 guided Jupyter notebooks
-interactive/               # Learn-by-play interactive textbook (8 widgets)
-tests/                     # pytest suite (200+ tests)
-```
+`core/parsing.py` turns OCI's JSON into models, `core/marks.py` turns models into things to draw, and the PNG overlay, terminal and web page all draw that one list. The test suite runs every `--demo` command on this page.
 
 ## License
 
-[GPL-3.0](LICENSE)
-
----
-
-<div align="center">
-  <a href="https://github.com/jasperan"><img src="https://img.shields.io/badge/GitHub-jasperan-181717?style=for-the-badge&logo=github" alt="GitHub"/></a>
-  &nbsp;
-  <a href="https://linkedin.com/in/jasperan"><img src="https://img.shields.io/badge/LinkedIn-jasperan-0A66C2?style=for-the-badge&logo=linkedin" alt="LinkedIn"/></a>
-</div>
+[GPL-3.0](LICENSE). IBM Plex is under the [SIL Open Font License](src/oci_vision/viewer/static/fonts/OFL.txt).

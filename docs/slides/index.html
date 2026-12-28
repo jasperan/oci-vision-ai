@@ -1,0 +1,679 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your vision model is 95% sure this dog is a bull</title>
+<meta name="description" content="What confidence scores leave out: a real OCI Vision response checked against hand labels, in a 10-minute talk.">
+<link rel="canonical" href="https://jasperan.github.io/oci-vision-ai/docs/slides/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jasperan.github.io/oci-vision-ai/docs/slides/">
+<meta property="og:title" content="Your vision model is 95% sure this dog is a bull">
+<meta property="og:description" content="What confidence scores leave out: a real OCI Vision response checked against hand labels, in a 10-minute talk.">
+<meta property="og:image" content="https://jasperan.github.io/oci-vision-ai/social.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Your vision model is 95% sure this dog is a bull">
+<meta name="twitter:description" content="What confidence scores leave out: a real OCI Vision response checked against hand labels, in a 10-minute talk.">
+<meta name="twitter:image" content="https://jasperan.github.io/oci-vision-ai/social.jpg">
+<!--
+  Keys: right / left, space, Home / End, n for speaker notes, f for full screen.
+  Click or tap the right two thirds to advance, the left third to go back; swipe also works.
+  #7 opens slide 7; #7.2 opens it at its second step.
+  On an upright screen the slides become one scrolling page, each at its last step.
+  The photos and fonts load from ../../src/oci_vision, so open this file inside a checkout.
+-->
+<style>
+@font-face { font-family: "Plex Sans"; font-weight: 400; src: url("../../src/oci_vision/viewer/static/fonts/plex-sans-400.woff2") format("woff2"); }
+@font-face { font-family: "Plex Sans"; font-weight: 500; src: url("../../src/oci_vision/viewer/static/fonts/plex-sans-500.woff2") format("woff2"); }
+@font-face { font-family: "Plex Sans"; font-weight: 600; src: url("../../src/oci_vision/viewer/static/fonts/plex-sans-600.woff2") format("woff2"); }
+@font-face { font-family: "Plex Mono"; font-weight: 400; src: url("../../src/oci_vision/viewer/static/fonts/plex-mono-400.woff2") format("woff2"); }
+
+:root {
+  color-scheme: dark;
+  --bg: #141414; --panel: #1d1d1d; --raised: #2a2a2a; --line: #353535; --text: #ededed; --muted: #a6a6a6;
+  --right: #8ce99a; --wrong: #ff6f61; --table: #8f7bff;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
+body { display: grid; grid-template-rows: minmax(0, 1fr) auto; font: 400 36px/1.35 "Plex Sans", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+#deck { position: relative; overflow: hidden; touch-action: pinch-zoom; }
+#stage { position: absolute; width: 1920px; height: 1080px; transform-origin: 0 0; }
+
+.slide { position: absolute; inset: 0; background: var(--bg); overflow: hidden; }
+.slide:not(.on) { display: none; }
+.slide > * { position: absolute; }
+h1 { font-size: 104px; font-weight: 600; line-height: 1.04; letter-spacing: -0.025em; }
+h2 { font-size: 72px; font-weight: 600; line-height: 1.1; letter-spacing: -0.02em; }
+.slide > h2 { left: 96px; top: 64px; }
+.muted { color: var(--muted); }
+a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: .2em; }
+code, pre { font-family: "Plex Mono", ui-monospace, monospace; }
+pre { white-space: pre; }
+.num { font-weight: 600; line-height: 1; letter-spacing: -0.03em; }
+#count { position: absolute; right: 0; bottom: 0; padding: 14px 32px 16px; font-size: 26px; line-height: 1; color: var(--muted); background: var(--bg); }
+#count a { margin-right: 28px; text-decoration: none; }
+#count a:hover { color: var(--text); }
+
+/* Anything with data-from or data-to belongs to some of a slide's steps. */
+[data-from], [data-to] { transition: opacity .25s; }
+.off { opacity: 0; visibility: hidden; transition: none; }
+
+/* Photos and boxes */
+.photo { display: block; overflow: hidden; }
+.photo text { font-family: "Plex Sans", system-ui, sans-serif; font-weight: 600; fill: #141414; }
+.photo polygon { fill: none; stroke-linejoin: round; }
+.halo { stroke: #141414; stroke-opacity: .55; }
+
+/* 2 and 5: photo with a column of counts */
+.wide { left: 0; top: 180px; width: 1600px; height: 900px; }
+.side { left: 1648px; top: 180px; width: 250px; }
+.side .num { font-size: 120px; }
+.side p:not(.num) { margin: 6px 0 44px; font-size: 40px; line-height: 1.2; }
+
+/* 1 and 12 */
+.half { left: 800px; top: 0; width: 1120px; height: 1080px; }
+.lead { left: 96px; width: 650px; }
+
+/* 3 */
+.json { left: 96px; top: 244px; font-size: 31px; line-height: 1.62; }
+.asked .json { color: #7d7d7d; }
+.asked .json b { color: var(--text); }
+.json b { font-weight: 400; }
+
+/* 4 */
+.guess { display: flex; align-items: baseline; justify-content: space-between; width: 700px; font-size: 112px; }
+.guess i { font-style: normal; font-weight: 600; letter-spacing: -0.03em; }
+
+/* 6 */
+.score { left: 96px; right: 96px; display: grid; grid-template-columns: 568px 1fr; align-items: center; }
+.score .num { font-size: 248px; }
+.score p { font-size: 48px; margin-bottom: 28px; }
+.score .aside { margin: 24px 0 0; font-size: 30px; color: var(--muted); }
+.cells { display: flex; gap: 10px; }
+.cells i { width: 56px; height: 56px; background: var(--right); }
+.cells .bad { background: var(--wrong); }
+.cells .gone { background: none; border: 3px dashed #fff; }
+
+/* 7 */
+.chart { left: 96px; top: 210px; }
+.chart text { font: 400 28px "Plex Sans", system-ui, sans-serif; fill: var(--muted); }
+.chart .axis { stroke: var(--line); stroke-width: 2; }
+.chart .cursor { transition: transform .5s cubic-bezier(.3, 0, .2, 1); }
+.chart .dot { transition: opacity .4s; }
+.tally { left: 1440px; top: 236px; width: 400px; }
+.tally > div { position: absolute; inset: 0 auto auto 0; width: 400px; }
+.tally h3 { font-size: 36px; font-weight: 400; color: var(--muted); margin-bottom: 28px; line-height: 1.25; min-height: 90px; }
+.tally p { display: grid; grid-template-columns: 148px 1fr; align-items: baseline; font-size: 44px; line-height: 1.1; margin-bottom: 26px; }
+.tally .num { font-size: 104px; }
+
+/* 8 */
+.sheet { left: 0; top: 0; width: 864px; height: 1080px; }
+.sum { left: 960px; top: 340px; width: 800px; font-size: 56px; line-height: 1.5; border-collapse: collapse; }
+.sum td:last-child { text-align: right; }
+.sum .rule td { border-top: 3px solid var(--muted); }
+.note { left: 960px; bottom: 72px; width: 780px; font-size: 28px; color: var(--muted); }
+
+/* 9 and 10 */
+.block { left: 96px; }
+.block p { color: var(--muted); margin-bottom: 14px; }
+.block pre { font-size: 32px; line-height: 1.6; }
+.out { left: 1450px; top: 244px; width: 374px; padding: 36px 44px; background: var(--panel); font-size: 32px; line-height: 1.62; }
+.out i { display: inline-block; width: 20px; height: 20px; margin-right: 24px; }
+.turn { left: 96px; right: 96px; }
+.turn p { font-size: 40px; margin-bottom: 14px; }
+.turn pre { font-size: 38px; padding: 22px 32px; background: var(--panel); }
+
+/* 11 */
+.set { left: 96px; right: 96px; top: 250px; display: flex; justify-content: space-between; }
+.set img { display: block; height: 260px; width: 100%; object-fit: cover; object-position: right; }
+.set p { font-size: 28px; line-height: 1.25; margin-top: 18px; }
+.set p + p { margin-top: 4px; color: var(--muted); }
+.wideline { left: 96px; right: 96px; top: 760px; font-size: 52px; line-height: 1.3; }
+
+/* Speaker notes */
+#notes { display: none; max-height: 34vh; overflow: auto; padding: 18px 28px 22px; background: var(--panel); border-top: 1px solid var(--line); font-size: 22px; line-height: 1.45; }
+.noted #notes { display: block; }
+#notes p { max-width: 90ch; margin-bottom: .5em; }
+.slide > aside { display: none; }
+
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Upright screens: one scrolling page set in phone sizes. The class comes off for printing. */
+.column, .column body { height: auto; overflow: visible; }
+.column body { display: block; font-size: 18px; }
+.column #deck { overflow: visible; touch-action: auto; }
+.column #stage { position: static; width: auto; height: auto; max-width: 640px; margin: 0 auto; transform: none !important; }
+.column .slide { display: flex; flex-direction: column; gap: 22px; position: static; padding: 48px 20px; overflow: visible; }
+.column .slide + .slide { border-top: 1px solid var(--line); }
+.column .slide > * { position: static; width: auto !important; min-width: 0; }
+.column .slide > h2 { order: -1; }
+.column h1 { font-size: 44px !important; }
+.column h2 { font-size: 31px; }
+.column .slide > p { font-size: 20px !important; }
+.column .off { display: none !important; }
+.column #count { top: 0; bottom: auto; padding: 14px 20px; font-size: 15px; }
+.column #count a { margin: 0; }
+.column #count span, .column #notes { display: none; }
+.column .slide > .photo { width: calc(100% + 40px) !important; height: auto !important; margin: 0 -20px; }
+.column pre { font-size: 14px !important; white-space: pre-wrap; }
+.column pre span { display: inline-block; }
+.column .json { font-size: min(11px, 2.6vw) !important; white-space: pre; overflow-x: auto; }
+.column .side { display: grid; grid-template-rows: auto auto; grid-auto-flow: column; justify-content: start; column-gap: 40px; }
+.column .side .num { font-size: 56px; }
+.column .side p:not(.num) { margin: 4px 0 0; font-size: 18px; }
+.column .guess { width: auto; font-size: 50px; }
+.column .score { display: block; }
+.column .score .num { font-size: 88px; margin-bottom: 8px; }
+.column .score p:not(.num) { font-size: 18px; margin-bottom: 12px; }
+.column .score .aside { margin: 12px 0 0 !important; font-size: 16px !important; }
+.column .cells { gap: 3px; }
+.column .cells i { width: calc((100% - 48px) / 17); height: auto; aspect-ratio: 1; }
+.column .cells .gone { border-width: 1px; }
+.column .slide > .chart { width: 100% !important; height: auto; overflow: visible; }
+.column .chart text { font-size: 44px !important; }
+.column .tally > div { display: grid !important; grid-template-columns: repeat(3, 1fr); position: static; width: auto; padding: 14px 0; border-top: 1px solid var(--line); opacity: 1; visibility: visible; }
+.column .tally h3 { grid-column: 1 / -1; min-height: 0; margin-bottom: 8px; font-size: 18px; }
+.column .tally p { display: flex; gap: 8px; margin: 0; font-size: 18px; }
+.column .tally .num { font-size: 40px; }
+.column .sum { font-size: 21px; }
+.column .slide > .note { font-size: 16px !important; }
+.column .block p, .column .turn p { font-size: 18px; margin-bottom: 8px; }
+.column .out { padding: 16px 20px; }
+.column .out i { width: 10px; height: 10px; margin-right: 14px; }
+.column .turn pre { padding: 14px 16px; }
+.column .set { display: grid; grid-template-columns: 1fr 1fr; gap: 24px 16px; }
+.column .set > div { width: auto !important; }
+.column .set > div:first-child { grid-column: 1 / -1; }
+.column .set img { height: auto; }
+.column .set > div:first-child img { aspect-ratio: 455 / 260; }
+.column .set p { font-size: 16px; margin-top: 10px; }
+.column .lead pre { margin-bottom: 0; }
+
+@page { size: 1920px 1080px; margin: 0; }
+@media print {
+  html, body, #deck { display: block; height: auto; overflow: visible; }
+  * { print-color-adjust: exact; -webkit-print-color-adjust: exact; transition: none !important; }
+  #stage { position: static; transform: none !important; height: auto; }
+  .slide, .slide:not(.on) { display: block; position: relative; inset: auto; width: 1920px; height: 1080px; break-after: page; break-inside: avoid; }
+  .slide:last-of-type { break-after: auto; }
+  #notes, .noted #notes, #count { display: none; }
+}
+</style>
+</head>
+<body>
+<main id="deck"><div id="stage">
+
+<section class="slide" aria-label="Title">
+  <h1 class="lead" style="top:96px">Your vision model is 95% sure this dog is a bull</h1>
+  <p class="lead muted" style="bottom:96px">What confidence scores leave out, and how to check them on your own images</p>
+  <svg class="photo half" data-width="1120" data-crop="1252 322 664 640" data-boxes="bull" role="img" aria-label="A tan dog boxed as Bull, 95.5%" data-size="34"></svg>
+  <aside>
+    <p>0:00. This is a recorded OCI Vision response, not a mock-up. The box, the word and the score are what the service returned.</p>
+    <p>Nothing here is specific to OCI. Any detector can do this. The talk is about noticing when it does.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="The photo">
+  <h2 data-to="0">How many dogs are in this photo?</h2>
+  <h2 data-from="1">OCI Vision returned 11 boxes</h2>
+  <svg class="photo wide" data-width="1600" data-crop="26 0 2022 1137.4" data-boxes="pred" role="img" aria-label="Street dogs with the 11 boxes OCI Vision returned" data-size="27"></svg>
+  <div class="side" data-from="1">
+    <p class="num">5</p><p>dogs</p>
+    <p class="num">6</p><p>other things</p>
+  </div>
+  <aside>
+    <p>0:45. Let the room count before you advance. Take two or three answers and remember them.</p>
+    <p>Then show the boxes: five dogs, two cars, a van, a tree, a bull and a bear. Let someone find the bull and the bear. The large dogs in front are all correct, which is why the result looks fine at a glance.</p>
+  </aside>
+</section>
+
+<section class="slide" data-asked="1" aria-label="The response">
+  <h2>This is what came back for that dog</h2>
+  <pre class="json">{
+  <b>"name": "Bull",</b>
+  <b>"confidence": 0.9546947,</b>
+  "bounding_polygon": {
+    "normalized_vertices": [
+      {"x": 0.71337890625, "y": 0.4409722222222222},
+      {"x": 0.80810546875, "y": 0.4409722222222222},
+      {"x": 0.80810546875, "y": 0.6605902777777778},
+      {"x": 0.71337890625, "y": 0.6605902777777778}
+    ]
+  }
+}</pre>
+  <svg class="photo" style="left:1310px;top:244px;width:514px;height:604px" data-width="514" data-crop="1424 485 268 315" data-boxes="bull" role="img" aria-label="A tan dog boxed as Bull, 95.5%" data-size="30"></svg>
+  <p data-from="1" style="left:96px;bottom:88px;font-size:48px">The box is right. The name is wrong. One score covers both.</p>
+  <aside>
+    <p>2:00. The complete object from the recorded JSON, with the name moved to the top. A name, a score and four corners.</p>
+    <p>Advance. The box is excellent: it overlaps the hand-drawn box at 0.95 IoU. A single 95.5% is attached to a good location and a wrong name, and the response cannot tell you which half to doubt.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="Two labels, one dog">
+  <svg class="photo" style="left:0;top:0;width:1000px;height:1080px" data-width="1000" data-crop="26 335 440 475.2" data-boxes="pair" role="img" aria-label="One dog boxed twice, as Bear 90.8% and Dog 89.8%" data-size="38"></svg>
+  <h2 style="left:1096px;top:96px;width:740px">One dog, two answers</h2>
+  <div style="left:1096px;top:372px">
+    <p class="guess" style="color:#8ce99a"><i>Bear</i><i>90.8%</i></p>
+    <p class="guess" style="color:#ffd23f"><i>Dog</i><i>89.8%</i></p>
+  </div>
+  <p data-from="1" style="left:1096px;top:744px;width:700px;font-size:48px;line-height:1.25">The wrong one scored higher.</p>
+  <aside>
+    <p>3:00. The same response also has this. Two boxes with 98% overlap, so the detector gave one animal two names.</p>
+    <p>If your code keeps the highest score per region, it keeps the bear. The two scores do not add up to 100%, so do not read them as a probability split between bear and dog.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="Hand labels">
+  <h2 data-to="0">Label it by hand first: 17 objects</h2>
+  <h2 data-from="1">More was missed than found</h2>
+  <svg class="photo wide" data-width="1600" data-crop="26 0 2022 1137.4" data-boxes="truth" role="img" aria-label="Street dogs with hand labels: 8 found, 9 missed, and 2 wrong boxes" data-size="27"></svg>
+  <div class="side" data-to="0">
+    <p class="num">14</p><p>dogs</p>
+    <p class="num">2</p><p>cars</p>
+    <p class="num">1</p><p>van</p>
+  </div>
+  <div class="side" data-from="1">
+    <p class="num" style="color:var(--right)">8</p><p>right</p>
+    <p class="num" style="color:var(--wrong)">2</p><p>wrong</p>
+    <p class="num">9</p><p>missed</p>
+  </div>
+  <aside>
+    <p>4:00. Every dog, car and van at least 40 pixels on its shorter side got a box. Fourteen dogs. Compare that with what the room guessed.</p>
+    <p>Advance. Green is a box with the right name and at least 0.5 IoU. Dashed white is something nobody reported. Look at the back of the pack: that is where the misses are.</p>
+    <p>If asked: the dog called a bull counts twice, as one wrong box and one missed dog. The tree is not scored because trees were not labelled.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="Precision and recall">
+  <h2>Two numbers, two questions</h2>
+  <div class="score" style="top:250px">
+    <p class="num">80%</p>
+    <div><p>Precision: of 10 scored boxes, 8 were right</p><div class="cells" data-cells="8 2 0"></div><p class="aside">The eleventh box is a tree. Trees were not labelled, so it is not scored.</p></div>
+  </div>
+  <div class="score" style="top:620px" data-from="1">
+    <p class="num">47%</p>
+    <div><p>Recall: of 17 labelled objects, 8 were found</p><div class="cells" data-cells="8 0 9"></div><p class="aside">One of the 9 missed is the dog that was called a bull.</p></div>
+  </div>
+  <aside>
+    <p>5:00. Precision asks whether you can believe a box. Recall asks what you never heard about.</p>
+    <p>Advance. More than half of this street is missing from the response, and a response cannot list what it missed. You only find out by labelling. F1 for the pair is 0.59.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="Threshold sweep">
+  <h2>No threshold fixes this</h2>
+  <svg class="chart" width="1270" height="800" viewBox="0 0 1270 800" role="img" aria-label="Precision and recall as the confidence threshold rises from 79 to 98 percent"></svg>
+  <div class="tally">
+    <div data-to="0"><h3>Keep every box</h3>
+      <p style="color:var(--right)"><b class="num">8</b>right</p><p style="color:var(--wrong)"><b class="num">2</b>wrong</p><p><b class="num">9</b>missed</p></div>
+    <div data-from="1" data-to="1"><h3>Go above 90.8% to lose the bear</h3>
+      <p style="color:var(--right)"><b class="num">5</b>right</p><p style="color:var(--wrong)"><b class="num">1</b>wrong</p><p><b class="num">12</b>missed</p></div>
+    <div data-from="2"><h3>Go above 95.5% to lose the bull</h3>
+      <p style="color:var(--right)"><b class="num">3</b>right</p><p style="color:var(--wrong)"><b class="num">0</b>wrong</p><p><b class="num">14</b>missed</p></div>
+  </div>
+  <aside>
+    <p>6:00. The usual reply is to raise the threshold, so try it. Each dot is a scored box at its confidence. The wrong ones sit in the middle of the right ones.</p>
+    <p>Advance: losing the bear also loses three correct boxes. Advance: losing the bull leaves three dogs out of 17 objects. Precision is 100% and recall is 18%.</p>
+    <p>The best F1 on this photo is at the lowest threshold. These numbers come from threshold_sweep in oci_vision.eval.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="The invoice">
+  <svg class="photo sheet" data-invoice role="img" aria-label="Invoice with its three line amounts and its subtotal boxed"></svg>
+  <h2 style="left:960px;top:96px;width:860px">99.7% confident, and&nbsp;£340&nbsp;short</h2>
+  <table class="sum">
+    <tr style="color:var(--table)"><td>Lenses</td><td>£1,020.00</td></tr>
+    <tr style="color:var(--table)"><td>Tripod plates</td><td>£114.00</td></tr>
+    <tr style="color:var(--table)"><td>Calibration</td><td>£180.00</td></tr>
+    <tr class="rule" data-from="1"><td>Adds up to</td><td>£1,314.00</td></tr>
+    <tr data-from="1" style="color:var(--wrong)"><td>Printed subtotal</td><td>£974.00</td></tr>
+  </table>
+  <p class="note">A made-up invoice with stand-in data in the shape OCI Document Understanding returns. It is not OCI output.</p>
+  <aside>
+    <p>7:00. The same gap exists with documents. Every character on this page was read correctly. Someone changed two lenses to three and left the old totals.</p>
+    <p>Advance. The subtotal was read at 99.7%. That score is about the characters. It says nothing about the sum, so the workflow does the sum: oci-vision workflow receipt invoice_1001_revised.jpg --demo.</p>
+    <p>Say out loud that this one is stand-in data. The confidences come from RapidOCR.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="Usage">
+  <h2>Try it without an OCI account</h2>
+  <div class="block" style="top:244px"><p>Python</p>
+<pre>from oci_vision import VisionClient
+found = VisionClient(demo=True)<span>.detect_objects("street_dogs.jpg")</span></pre></div>
+  <div class="block" style="top:500px"><p>Shell</p>
+<pre>oci-vision detect street_dogs.jpg --demo</pre></div>
+  <p class="block" data-from="1" style="top:730px;width:1290px;font-size:44px;line-height:1.3">Drop the demo flag and the same call goes to your tenancy.</p>
+  <pre class="out" data-out></pre>
+  <aside>
+    <p>8:00. Demo mode replays the recorded response, so this works on a plane. The list on the right shows the names and scores that the command prints.</p>
+    <p>Advance. Live mode needs an OCI config file. Asking for classification, detection, text and faces together is one OCI Vision request. Documents go to a different service, OCI Document Understanding, in a second request.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="Record your own">
+  <h2>Now do it with your own photo</h2>
+  <div class="turn" style="top:244px"><p>Call OCI once and keep the raw response</p>
+<pre>oci-vision record-demo my_photo.jpg <span>--feature detection</span></pre></div>
+  <div class="turn" style="top:480px" data-from="1"><p>Replay it offline, as often as you like</p>
+<pre>oci-vision detect my_photo.jpg <span>--demo</span> <span>-f json</span> <span>-o found.json</span></pre></div>
+  <div class="turn" style="top:716px" data-from="2"><p>Draw your own boxes, then score</p>
+<pre>oci-vision eval detection found.json labels.json</pre></div>
+  <aside>
+    <p>8:30. The first command is the only one that needs credentials. It stores the response unchanged next to the image.</p>
+    <p>labels.json has the same shape as the bundled example in gallery/ground_truth/street_dogs_detection.json. List the classes you labelled under evaluated_classes so that others are ignored.</p>
+    <p>Labelling this photo by hand means drawing 17 boxes. Start with one photo that looks like your real input.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="Limits">
+  <h2>One photo is not a benchmark</h2>
+  <div class="set">
+    <div style="width:455px"><img src="../../src/oci_vision/gallery/images/street_dogs.jpg" alt="Street dogs"><p>Recorded</p><p>OCI Vision detection 1.3.557</p></div>
+    <div style="width:416px"><img src="../../src/oci_vision/gallery/images/departures_board.jpg" alt="Departures board"><p>Stand-in</p><p>Confidences from RapidOCR</p></div>
+    <div style="width:331px"><img src="../../src/oci_vision/gallery/images/apollo11_crew.jpg" alt="Apollo 11 crew"><p>Stand-in</p><p>Faces from OpenCV YuNet</p></div>
+    <div style="width:208px"><img src="../../src/oci_vision/gallery/images/invoice_1001.jpg" alt="Invoice"><p>Stand-in</p><p>RapidOCR</p></div>
+    <div style="width:208px"><img src="../../src/oci_vision/gallery/images/invoice_1001_revised.jpg" alt="Revised invoice"><p>Stand-in</p><p>RapidOCR</p></div>
+  </div>
+  <p class="wideline">80% and 47% describe 17 objects in one street.<br>They do not rate OCI Vision.</p>
+  <aside>
+    <p>9:15. Do not skip this slide. One of the five bundled examples is a real OCI response. The other four are shaped like OCI responses so the tools have something to show, and they are marked as stand-ins everywhere in the product.</p>
+    <p>One photo can show that a failure happens. It cannot tell you how often. For that you need your own labelled set.</p>
+  </aside>
+</section>
+
+<section class="slide" aria-label="Close">
+  <h1 class="lead" style="top:96px;font-size:92px;text-wrap:balance">Look at the boxes before you trust the score</h1>
+  <div class="lead" style="bottom:96px">
+    <p style="margin-bottom:12px"><a href="https://jasperan.github.io/oci-vision-ai/">See this photo in the studio</a></p>
+    <pre style="font-size:36px">oci-vision web --demo</pre>
+    <p style="margin-top:44px"><a href="https://github.com/jasperan/oci-vision-ai">github.com/jasperan/oci-vision-ai</a></p>
+  </div>
+  <svg class="photo half" data-width="1120" data-crop="1252 322 664 640" data-boxes="human" role="img" aria-label="The same tan dog, labelled Dog by hand" data-size="34"></svg>
+  <aside>
+    <p>9:45. Same crop as the first slide, with the hand label this time.</p>
+    <p>If there is time for a demo, run the studio, pick Street dogs and switch from Response to Against ground truth.</p>
+  </aside>
+</section>
+
+<div id="count"><a href="https://jasperan.github.io/oci-vision-ai/">Studio</a><span aria-live="polite"></span></div>
+</div></main>
+<div id="notes" aria-label="Speaker notes"></div>
+
+<script>
+// Recorded OCI Vision detection response for street_dogs.jpg (model 1.3.557), in photo pixels,
+// judged against gallery/ground_truth/street_dogs_detection.json at IoU 0.5.
+const DATA = {
+  pred: [
+    ["Dog", 98.2, "right", [[662, 426], [940, 426], [940, 730], [662, 730]]],
+    ["Dog", 97.91, "right", [[901, 430], [1401, 430], [1401, 1094], [901, 1094]]],
+    ["Dog", 97.77, "right", [[331, 494], [856, 494], [856, 1054], [331, 1054]]],
+    ["Bull", 95.47, "wrong", [[1461, 508], [1655, 508], [1655, 761], [1461, 761]]],
+    ["Car", 93.29, "right", [[972, 318], [1377, 318], [1377, 474], [972, 474]]],
+    ["Car", 93.04, "right", [[173, 261], [1041, 261], [1041, 637], [173, 637]]],
+    ["Bear", 90.77, "wrong", [[83, 437], [324, 437], [324, 724], [83, 724]]],
+    ["Dog", 89.79, "right", [[83, 438], [321, 438], [321, 722], [83, 722]]],
+    ["Van", 82.46, "right", [[1667, 284], [1908, 284], [1908, 496], [1667, 496]]],
+    ["Dog", 79.97, "right", [[1042, 410], [1583, 410], [1583, 791], [1042, 791]]],
+    ["Tree", 78.96, "unscored", [[1764, 1], [2048, 1], [2048, 437], [1764, 437]]],
+  ],
+  truth: [
+    ["Dog", "found", [[336, 498], [832, 498], [832, 1054], [336, 1054]]],
+    ["Dog", "found", [[901, 430], [1398, 430], [1398, 1090], [901, 1090]]],
+    ["Dog", "found", [[1042, 350], [1587, 350], [1587, 798], [1042, 798]]],
+    ["Dog", "found", [[666, 431], [934, 431], [934, 731], [666, 731]]],
+    ["Dog", "found", [[85, 423], [319, 423], [319, 720], [85, 720]]],
+    ["Dog", "missed", [[1466, 513], [1655, 513], [1655, 761], [1466, 761]]],
+    ["Dog", "missed", [[1215, 383], [1384, 383], [1384, 482], [1215, 482]]],
+    ["Dog", "missed", [[1366, 402], [1479, 402], [1479, 515], [1366, 515]]],
+    ["Dog", "missed", [[1460, 445], [1529, 445], [1529, 514], [1460, 514]]],
+    ["Dog", "missed", [[1530, 424], [1600, 424], [1600, 508], [1530, 508]]],
+    ["Dog", "missed", [[1547, 438], [1684, 438], [1684, 612], [1547, 612]]],
+    ["Dog", "missed", [[1678, 437], [1782, 437], [1782, 617], [1678, 617]]],
+    ["Dog", "missed", [[1903, 413], [2002, 413], [2002, 616], [1903, 616]]],
+    ["Dog", "missed", [[989, 439], [1046, 439], [1046, 498], [989, 498]]],
+    ["Car", "found", [[178, 264], [1024, 264], [1024, 636], [178, 636]]],
+    ["Car", "found", [[985, 319], [1356, 319], [1356, 472], [985, 472]]],
+    ["Van", "found", [[1672, 287], [1902, 287], [1902, 498], [1672, 498]]],
+  ],
+};
+// threshold, right, wrong, missed, precision, recall, F1: oci_vision.eval.detection.threshold_sweep
+const SWEEP = [
+  [0.7997038, 8, 2, 9, 0.8, 0.4706, 0.5926],
+  [0.8245619, 7, 2, 10, 0.7778, 0.4118, 0.5385],
+  [0.8978946, 6, 2, 11, 0.75, 0.3529, 0.48],
+  [0.9076961, 5, 2, 12, 0.7143, 0.2941, 0.4167],
+  [0.9303569, 5, 1, 12, 0.8333, 0.2941, 0.4348],
+  [0.93287665, 4, 1, 13, 0.8, 0.2353, 0.3636],
+  [0.9546947, 3, 1, 14, 0.75, 0.1765, 0.2857],
+  [0.97765905, 3, 0, 14, 1, 0.1765, 0.3],
+  [0.979139, 2, 0, 15, 1, 0.1176, 0.2105],
+  [0.98203605, 1, 0, 16, 1, 0.0588, 0.1111],
+];
+// Word polygons from the invoice_1001_revised stand-in response, in image pixels.
+const INVOICE = {
+  amounts: [
+    [[897.9, 674.5], [1026.3, 670.3], [1026.8, 703.9], [898.3, 708.1]],
+    [[921.0, 748.2], [1027.1, 744.7], [1027.5, 774.8], [921.4, 778.3]],
+    [[922.0, 822.6], [1028.1, 819.1], [1028.5, 849.2], [922.4, 852.7]],
+  ],
+  subtotal: [[923.3, 921.9], [1029.4, 918.3], [1029.8, 948.5], [923.7, 952.0]],
+};
+const COLOUR = { Dog: "#ffd23f", Bull: "#4cc9f0", Car: "#ff7ab6", Bear: "#8ce99a", Van: "#ff9f5a", Tree: "#c0a6ff" };
+const IMAGES = "../../src/oci_vision/gallery/images/";
+const root = document.documentElement;
+const slides = [...document.querySelectorAll(".slide")];
+const el = (name, attributes = {}, parent) => {
+  const node = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  return parent ? parent.appendChild(node) : node;
+};
+const range = (from, to) => ({ ...(from != null && { "data-from": from }), ...(to != null && { "data-to": to }) });
+
+/* Boxes: `unit` is the size of one stage pixel in photo pixels, so strokes and labels match on every crop. */
+const pen = document.createElement("canvas").getContext("2d");
+function box(boxes, labels, unit, size, points, colour, { label, at = "tl", dash, halo = true, width = 5, steps = {}, delay = 0 } = {}) {
+  const layer = parent => {
+    const group = el("g", steps, parent);
+    if (delay) group.style.transitionDelay = `${delay}ms`;
+    return group;
+  };
+  const group = layer(boxes);
+  const shape = points.map(p => p.join()).join(" ");
+  if (halo) el("polygon", { points: shape, class: "halo", "stroke-width": (width + 4) * unit }, group);
+  el("polygon", { points: shape, stroke: colour, "stroke-width": width * unit, ...(dash && { "stroke-dasharray": `${14 * unit} ${9 * unit}` }) }, group);
+  if (!label) return;
+  pen.font = `600 ${size}px "Plex Sans", system-ui, sans-serif`;
+  const w = (pen.measureText(label).width + size * 0.7) * unit, h = size * 1.35 * unit, edge = width / 2 * unit;
+  const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  const x = at[1] === "r" ? Math.max(...xs) + edge - w : Math.min(...xs) - edge;
+  const y = { t: Math.min(...ys) - h, b: Math.max(...ys) + edge, i: Math.min(...ys) }[at[0]];
+  const tag = layer(labels);
+  el("rect", { x, y, width: w, height: h, fill: colour }, tag);
+  el("text", { x: x + size * 0.35 * unit, y: y + size * 1.02 * unit, "font-size": size * unit }, tag).textContent = label;
+}
+
+const percent = value => `${value.toFixed(1)}%`;
+const BULL = DATA.pred[3], BEAR = DATA.pred[6], TWIN = DATA.pred[7];
+const DRAW = {
+  bull: put => put(BULL[3], COLOUR.Bull, { label: `Bull ${percent(BULL[1])}`, width: 7 }),
+  human: put => put(DATA.truth[5][2], "#8ce99a", { label: "Dog, by hand", width: 7 }),
+  pair: put => {
+    put(TWIN[3], COLOUR.Dog, { label: `Dog ${percent(TWIN[1])}`, at: "bl", width: 7 });
+    put(BEAR[3], COLOUR.Bear, { label: `Bear ${percent(BEAR[1])}`, width: 7 });
+  },
+  pred: put => DATA.pred.forEach(([name, score, , points], i) =>
+    put(points, COLOUR[name], { label: root.classList.contains("column") ? name : `${name} ${percent(score)}`, at: { 7: "bl", 9: "tr", 10: "ir" }[i], steps: range(1), delay: i * 70 })),
+  truth: put => {
+    DATA.truth.forEach(([, , points]) => put(points, "#fff", { steps: range(null, 0) }));
+    DATA.truth.forEach(([, state, points], i) => {
+      if (state === "missed" && i !== 5) put(points, "#fff", { dash: true, steps: range(1) });
+    });
+    DATA.pred.forEach(([name, , verdict, points]) => {
+      if (verdict === "right") put(points, "#8ce99a", { steps: range(1) });
+    });
+    for (const [name, , , points] of [BULL, BEAR]) put(points, "#ff6f61", { label: name, width: 7, steps: range(1) });
+    put(DATA.truth[5][2], "#fff", { dash: true, halo: false, width: 3, steps: range(1) }); // called a bull, so also a missed dog
+  },
+};
+
+function drawPhoto(svg) {
+  const crop = svg.dataset.crop.split(" ").map(Number), column = root.classList.contains("column");
+  svg.setAttribute("viewBox", svg.dataset.crop);
+  svg.setAttribute("preserveAspectRatio", "xMidYMid slice");
+  el("image", { href: IMAGES + "street_dogs.jpg", width: 2048, height: 1152 }, svg);
+  // A phone is about 390 px wide; 780 halves the strokes, so 26 comes out as 13 px type.
+  const unit = crop[2] / (column ? 780 : svg.dataset.width), boxes = el("g", {}, svg), labels = el("g", {}, svg);
+  DRAW[svg.dataset.boxes]((points, colour, options) => box(boxes, labels, unit, column ? 26 : +svg.dataset.size, points, colour, options));
+}
+
+function drawInvoice(svg) {
+  svg.setAttribute("viewBox", "0 0 1200 1500");
+  el("image", { href: IMAGES + "invoice_1001_revised.jpg", width: 1200, height: 1500 }, svg);
+  const grow = points => points.map(([x, y], i) => [x + (i === 0 || i === 3 ? -8 : 8), y + (i < 2 ? -6 : 6)]);
+  const put = (points, colour, steps) => el("polygon", { points: grow(points).map(p => p.join()).join(" "), stroke: colour, "stroke-width": 6, ...steps }, svg);
+  INVOICE.amounts.forEach(points => put(points, "#8f7bff", {}));
+  put(INVOICE.subtotal, "#ff6f61", range(1));
+}
+
+function drawChart(svg) {
+  const left = 96, right = 1230, top = 40, bottom = 560, low = 0.78, high = 1;
+  const x = v => left + (v - low) / (high - low) * (right - left), y = v => bottom - v * (bottom - top);
+  const text = (content, attributes) => { el("text", attributes, svg).textContent = content; };
+  for (const v of [0, 0.5, 1]) {
+    el("line", { class: "axis", x1: left, x2: right, y1: y(v), y2: y(v) }, svg);
+    text(`${v * 100}%`, { x: left - 16, y: y(v) + 10, "text-anchor": "end" });
+  }
+  for (const v of [0.8, 0.85, 0.9, 0.95, 1]) text(`${Math.round(v * 100)}%`, { x: x(v), y: 700, "text-anchor": "middle" });
+  text("Confidence threshold", { x: left, y: 760 });
+  for (const [index, colour, name, labelY] of [[4, "#4cc9f0", "Precision", y(0.75) - 20], [5, "#ffd23f", "Recall", y(0.3529) - 20]]) {
+    let path = `M${x(low)} ${y(SWEEP[0][index])}`;
+    SWEEP.forEach((row, i) => { path += `V${y(row[index])}H${x(row[0])}`; });
+    el("path", { d: path, fill: "none", stroke: colour, "stroke-width": 6 }, svg);
+    el("text", { x: x(0.835), y: labelY, style: `fill:${colour};font-size:36px;font-weight:600` }, svg).textContent = name;
+  }
+  const dots = DATA.pred.filter(p => p[2] !== "unscored").map(([name, score, verdict]) => {
+    const dot = el("circle", { class: "dot", cx: x(score / 100), cy: 625, r: 13, fill: verdict === "right" ? "#8ce99a" : "#ff6f61", stroke: "#141414", "stroke-width": 3 }, svg);
+    if (verdict === "wrong") el("text", { x: x(score / 100) + 16, y: 600, "text-anchor": "end", style: "fill:#ff6f61;font-weight:600" }, svg).textContent = name;
+    return [score / 100, dot];
+  });
+  const cursor = el("line", { class: "cursor", x1: 0, x2: 0, y1: top - 20, y2: 650, stroke: "#ededed", "stroke-width": 4 }, svg);
+  const stops = [0.7899, 0.9165, 0.962];
+  svg.closest(".slide").onstep = step => {
+    cursor.style.transform = `translateX(${x(stops[step])}px)`;
+    for (const [score, dot] of dots) dot.style.opacity = score < stops[step] ? 0.25 : 1;
+  };
+}
+
+/* Navigation */
+const last = slide => Math.max(0, ...[...slide.querySelectorAll("[data-from]")].map(n => +n.dataset.from), +(slide.dataset.asked ?? 0));
+let current = 0, step = 0;
+
+function apply(slide, at) {
+  for (const node of slide.querySelectorAll("[data-from], [data-to]")) {
+    node.classList.toggle("off", at < +(node.dataset.from ?? 0) || at > +(node.dataset.to ?? Infinity));
+  }
+  if (slide.dataset.asked) slide.classList.toggle("asked", at >= +slide.dataset.asked);
+  slide.onstep?.(at);
+}
+
+function show(index, at = 0, record = true) {
+  current = Math.min(Math.max(index, 0), slides.length - 1);
+  step = Math.min(Math.max(at, 0), last(slides[current]));
+  slides.forEach((slide, i) => slide.classList.toggle("on", i === current));
+  apply(slides[current], step);
+  document.querySelector("#count span").textContent = `${current + 1} / ${slides.length}`;
+  document.getElementById("notes").innerHTML = slides[current].querySelector("aside").innerHTML;
+  if (record) history.replaceState(null, "", `#${current + 1}${step ? `.${step}` : ""}`);
+  fit();
+}
+const forward = () => step < last(slides[current]) ? show(current, step + 1) : current < slides.length - 1 && show(current + 1);
+const back = () => step > 0 ? show(current, step - 1) : current > 0 && show(current - 1, Infinity);
+
+function fit() {
+  const { width, height } = document.getElementById("deck").getBoundingClientRect();
+  const scale = Math.min(width / 1920, height / 1080);
+  document.getElementById("stage").style.transform = `translate(${(width - 1920 * scale) / 2}px, ${(height - 1080 * scale) / 2}px) scale(${scale})`;
+}
+function fromHash() {
+  const [, slide, at] = location.hash.match(/^#(\d+)(?:\.(\d+))?$/) ?? [, 1, 0];
+  if (upright.matches) slides[slide - 1]?.scrollIntoView();
+  else show(slide - 1, +(at ?? 0), false);
+}
+
+/* Upright screens get every slide in one column, other screens and paper get the 16:9 stage. */
+const upright = matchMedia("(max-aspect-ratio: 1/1)");
+let printing = false;
+function layout() {
+  const column = upright.matches && !printing;
+  root.classList.toggle("column", column);
+  for (const [selector, draw] of [["[data-crop]", drawPhoto], ["[data-invoice]", drawInvoice], [".chart", drawChart]]) {
+    for (const svg of document.querySelectorAll(selector)) { svg.replaceChildren(); draw(svg); }
+  }
+  if (column || printing) slides.forEach(slide => apply(slide, last(slide)));
+  else show(current, step);
+}
+upright.addEventListener("change", () => {
+  if (printing) return;
+  const slide = slides[current];
+  layout();
+  if (upright.matches && current) slide.scrollIntoView();
+});
+addEventListener("scroll", () => {
+  if (!root.classList.contains("column")) return;
+  current = Math.max(0, slides.findLastIndex(slide => slide.getBoundingClientRect().top < innerHeight / 2));
+  step = 0;
+}, { passive: true });
+
+addEventListener("keydown", event => {
+  if (upright.matches || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === "Enter" && event.target.closest("a")) return;
+  const action = {
+    ArrowRight: forward, ArrowDown: forward, PageDown: forward, " ": event.shiftKey ? back : forward, Enter: forward,
+    ArrowLeft: back, ArrowUp: back, PageUp: back, Backspace: back,
+    Home: () => show(0), End: () => show(slides.length - 1),
+    n: () => { document.body.classList.toggle("noted"); fit(); },
+    f: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(),
+  }[event.key];
+  if (action) { event.preventDefault(); action(); }
+});
+
+const deck = document.getElementById("deck");
+const press = x => {
+  if (!getSelection().isCollapsed) return; // selecting a command to copy
+  x < innerWidth / 3 ? back() : forward();
+};
+deck.addEventListener("click", event => { if (!upright.matches && !event.target.closest("a")) press(event.clientX); });
+
+/* Taps are handled here because browsers drop the click of a tap that closely follows a swipe. */
+let touch = null;
+deck.addEventListener("touchstart", event => { touch = !upright.matches && !event.target.closest("a") && event.touches.length === 1 ? event.touches[0] : null; }, { passive: true });
+deck.addEventListener("touchend", event => {
+  if (!touch) return;
+  event.preventDefault();
+  const dx = event.changedTouches[0].clientX - touch.clientX, dy = event.changedTouches[0].clientY - touch.clientY;
+  touch = null;
+  if (Math.hypot(dx, dy) < 10) press(event.changedTouches[0].clientX);
+  else if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) dx < 0 ? forward() : back();
+});
+
+addEventListener("resize", fit);
+addEventListener("hashchange", fromHash);
+addEventListener("beforeprint", () => { printing = true; layout(); });
+addEventListener("afterprint", () => { printing = false; layout(); });
+
+/* Label widths are measured, so the font has to be there first. */
+document.fonts.load('600 30px "Plex Sans"').catch(() => {}).then(() => {
+  for (const node of document.querySelectorAll("[data-cells]")) {
+    node.innerHTML = node.dataset.cells.split(" ").map((n, i) => `<i class="${["", "bad", "gone"][i]}"></i>`.repeat(n)).join("");
+  }
+  document.querySelector("[data-out]").innerHTML = "Objects  11\n" + DATA.pred.map(([name, score]) =>
+    `<i style="background:${COLOUR[name]}"></i>${name.padEnd(6)}${percent(score)}`).join("\n");
+  layout();
+  if (location.hash) fromHash();
+});
+</script>
+</body>
+</html>
