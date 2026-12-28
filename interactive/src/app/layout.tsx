@@ -1,41 +1,32 @@
-import type { Metadata } from "next";
-import { IBM_Plex_Mono, IBM_Plex_Sans } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import localFont from "next/font/local";
 import "./globals.css";
-import { SketchFilterDefs } from "./components/widgets";
 
-const plexSans = IBM_Plex_Sans({
-  variable: "--font-plex-sans",
-  subsets: ["latin"],
-  weight: ["400", "500"],
+const sans = localFont({
+  variable: "--sans",
+  src: [
+    { path: "../gallery/fonts/plex-sans-400.woff2", weight: "400" },
+    { path: "../gallery/fonts/plex-sans-500.woff2", weight: "500" },
+    { path: "../gallery/fonts/plex-sans-600.woff2", weight: "600" },
+  ],
 });
+const mono = localFont({ variable: "--mono", src: "../gallery/fonts/plex-mono-400.woff2", weight: "400", preload: false });
 
-const plexMono = IBM_Plex_Mono({
-  variable: "--font-plex-mono",
-  subsets: ["latin"],
-  weight: ["400", "500"],
-});
+const title = "How to read a vision API response";
+const description =
+  "Confidence, IoU, precision and recall, polygons, landmarks and invoice sums, worked through on the data bundled with OCI Vision AI.";
 
 export const metadata: Metadata = {
-  title: "OCI Vision AI — Interactive Explorer",
-  description:
-    "Learn Oracle Cloud Infrastructure Vision AI through interactive visualizations. Classify images, detect objects, extract text, find faces, process documents — all hands-on.",
+  title: `${title} · OCI Vision`,
+  description,
+  openGraph: { title, description, type: "article", images: ["https://jasperan.github.io/oci-vision-ai/social.jpg"] },
 };
+export const viewport: Viewport = { colorScheme: "light dark" };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html
-      lang="en"
-      suppressHydrationWarning
-      className={`${plexSans.variable} ${plexMono.variable} h-full antialiased`}
-    >
-      <body suppressHydrationWarning className="min-h-full flex flex-col bg-background text-foreground">
-        <SketchFilterDefs />
-        {children}
-      </body>
+    <html lang="en" className={`${sans.variable} ${mono.variable}`}>
+      <body>{children}</body>
     </html>
   );
 }
